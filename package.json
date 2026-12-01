@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "sync:upstream": "node scripts/sync-upstream.mjs",
-    "sync:upstream:apply": "node scripts/sync-upstream.mjs --apply",
+    "sync:upstream:apply": "node scripts/sync-upstream.mjs --apply && node scripts/h5-adaptations.mjs",
+    "sync:adapt": "node scripts/h5-adaptations.mjs",
     "test:h5-coverage": "node scripts/test-h5-rpc-coverage.mjs",
     "test:h5-worker": "node scripts/test-h5-worker.mjs",
     "h5:build": "npm run build && node scripts/test-h5-rpc-coverage.mjs",
@@ -28,6 +29,7 @@
     "clsx": "2.1.1",
     "dompurify": "3.4.17",
     "hls.js": "1.6.19",
+    "jsqr": "^1.4.0",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "tailwind-merge": "3.4.0"

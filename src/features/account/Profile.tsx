@@ -1,15 +1,25 @@
 import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, APP_VERSION, fmt, isMobile, platform } from "../../shared/api/api";
 import type { Detail, Post } from "../../shared/api/types";
-import { detailEpisodeCount, formatWatchProgress, resolveResumeTarget, unwatchedNewEpisodes } from "../../shared/model/favoriteProgress";
+import {
+  detailEpisodeCount, favoriteWatchState, filterFavoriteVideoIds, formatWatchProgress, resolveResumeTarget,
+  unwatchedEpisodeCount, unwatchedNewEpisodes, type FavoriteSeriesFilter, type FavoriteWatchFilter,
+} from "../../shared/model/favoriteProgress";
 import { useStore } from "../../shared/model/store";
 import { Avatar, Empty, Modal } from "../../shared/ui/ui";
 import { MediaCard } from "../../shared/ui/cards";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { CollectionLink, CollectionLinks } from "../../shared/ui/CollectionLink";
-import { IChevR, IClock, IHeart, ILogout, ISettings, IStar, IUser, IUserF } from "../../shared/ui/icons";
+import { ICheck, IChevR, IClock, IHeart, ILogout, IRefresh, IScan, ISettingsF, IStar, IUser, IFilter } from "../../shared/ui/icons";
+import { tr } from "../../shared/i18n";
+import { triggerHaptic } from "../../shared/lib/haptics";
+import { useTabSwipe } from "../../shared/ui/hooks/useTabSwipe";
+import { registerOverlayBack } from "../../shared/lib/back";
+import TvQrSyncModal from "../settings/TvQrSyncModal";
+
+const FAVORITE_REFRESH_TOAST_TAG = "favorite-refresh";
 
 /* Account changes discard cached details synchronously, before another account can paint. */
 export default function Profile({ wide, active = true }: { wide: boolean; active?: boolean }) {
@@ -23,9 +33,17 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     user, setLoginOpen, logout, history, favs, postFavs, favEpCounts,
     seedFavoriteEpisodes, ackFavoriteEpisodes, setCollected, toast,
     clearHistory, removeHistory, push, accountSync, syncAccount, accountGeneration,
+    capabilities, setTab: setAppTab,
   } = useStore();
   const [tab, setTab] = useState<"fav" | "history">("fav");
+  const [scanOpen, setScanOpen] = useState(false);
   const [favKind, setFavKind] = useState<"video" | "post">("video");
+  const [favFilter, setFavFilter] = useState<FavoriteWatchFilter>("all");
+  const [favSeriesFilter, setFavSeriesFilter] = useState<FavoriteSeriesFilter>("all");
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const filterMenuRef = useRef<HTMLDivElement>(null);
+  const filterButtonRef = useRef<HTMLButtonElement>(null);
   const [videoCache, setVideoCache] = useState<Record<number, Detail>>({});
   const videoCacheRef = useRef(videoCache);
   videoCacheRef.current = videoCache;
@@ -35,23 +53,37 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   postCacheRef.current = postCache;
   const [limits, setLimits] = useState({ favVideo: 12, favPost: 12, history: 12 });
   const scrollRef = useRef<HTMLDivElement>(null);
+  const favRefreshRegionRef = useRef<HTMLDivElement>(null);
+  const pullIndicatorRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const [failedIds, setFailedIds] = useState<number[]>([]);
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [pullStage, setPullStage] = useState<"idle" | "pulling" | "ready">("idle");
+  const pullDistanceRef = useRef(0);
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const pullRefreshingRef = useRef(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const logoutPending = useRef(false);
-  const [clearOpen, setClearOpen] = useState(false);
-  const [clearBusy, setClearBusy] = useState(false);
-  const [clearError, setClearError] = useState("");
-  const clearing = useRef(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState("");
   const removalPending = useRef(false);
+  const tabIndex = tab === "fav" ? 0 : 1;
+  const tabSwipe = useTabSwipe<HTMLDivElement>({
+    rootRef: scrollRef,
+    tabIndex,
+    tabCount: 2,
+    onTabChange: index => {
+      const next = index === 0 ? "fav" : "history";
+      if (next === tab) return;
+      setTab(next);
+      setSelectedIds([]);
+    },
+  });
   const [blockedPrompt, setBlockedPrompt] = useState<{
     id: number; kind: "video" | "post"; reason: string; removableFav: boolean;
   } | null>(null);
@@ -71,17 +103,396 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     };
   }, []);
 
-  const showingPosts = tab === "fav" && favKind === "post";
+  const favsRef = useRef(favs);
+  favsRef.current = favs;
+  const postFavsRef = useRef(postFavs);
+  postFavsRef.current = postFavs;
+  const userRef = useRef(user);
+  userRef.current = user;
+  const showingPostsRef = useRef(false);
+  showingPostsRef.current = capabilities.posts && tab === "fav" && favKind === "post";
+
+  const refreshFavoritesForUpdates = async () => {
+    if (pullRefreshingRef.current) return;
+    const generation = accountGeneration();
+    const revision = actionRevision.current;
+    const current = () => mounted.current && accountGeneration() === generation && actionRevision.current === revision;
+    pullRefreshingRef.current = true;
+    setPullRefreshing(true);
+    setFailedIds([]);
+    try {
+      const beforeCounts = new Map<number, number>();
+      for (const id of favsRef.current) {
+        const prevDetail = videoCacheRef.current[id];
+        if (prevDetail) beforeCounts.set(id, detailEpisodeCount(prevDetail));
+      }
+      if (userRef.current) {
+        await syncAccount({ manual: true }).catch(() => {});
+        if (!current()) return;
+      }
+      refreshedFavorites.current.clear();
+      if (showingPostsRef.current) {
+        const targets = [...postFavsRef.current];
+        const loaded: Record<number, Post> = {};
+        const failedList: number[] = [];
+        for (let offset = 0; offset < targets.length; offset += 6) {
+          const batch = targets.slice(offset, offset + 6);
+          const results = await Promise.allSettled(batch.map((id) => api.post(id)));
+          if (!current()) return;
+          results.forEach((result, index) => {
+            const id = batch[index];
+            if (result.status === "fulfilled" && result.value) loaded[id] = result.value;
+            else failedList.push(id);
+          });
+        }
+        setPostCache((previous) => ({ ...previous, ...loaded }));
+        setFailedIds(failedList);
+        toast(tr("收藏已刷新"), "ok", FAVORITE_REFRESH_TOAST_TAG);
+      } else {
+        const targets = [...favsRef.current];
+        let updatedShows = 0;
+        let addedEpisodes = 0;
+        const failedList: number[] = [];
+        for (let offset = 0; offset < targets.length; offset += 6) {
+          const batch = targets.slice(offset, offset + 6);
+          const results = await Promise.allSettled(batch.map((id) => api.video(id)));
+          if (!current()) return;
+          const loaded: Record<number, Detail> = {};
+          results.forEach((result, index) => {
+            const id = batch[index];
+            if (result.status === "fulfilled" && result.value) {
+              loaded[id] = result.value;
+              refreshedFavorites.current.add(id);
+              const before = beforeCounts.get(id) ?? 0;
+              const after = detailEpisodeCount(result.value);
+              if (before > 0 && after > before) {
+                updatedShows += 1;
+                addedEpisodes += after - before;
+              }
+            } else if (!videoCacheRef.current[id]) {
+              failedList.push(id);
+            }
+          });
+          setVideoCache((previous) => ({ ...previous, ...loaded }));
+        }
+        setFailedIds(failedList);
+        if (updatedShows > 0) {
+          triggerHaptic("tap");
+          toast(tr("发现 {0} 部收藏更新，新增 {1} 集", updatedShows, addedEpisodes), "ok", FAVORITE_REFRESH_TOAST_TAG);
+        } else if (targets.length > 0) {
+          toast(tr("收藏已刷新，暂无新集更新"), "info", FAVORITE_REFRESH_TOAST_TAG);
+        } else {
+          toast(tr("收藏已刷新"), "ok", FAVORITE_REFRESH_TOAST_TAG);
+        }
+      }
+    } finally {
+      pullRefreshingRef.current = false;
+      if (mounted.current) setPullRefreshing(false);
+    }
+  };
+  const refreshFavoritesRef = useRef(refreshFavoritesForUpdates);
+  refreshFavoritesRef.current = refreshFavoritesForUpdates;
+
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const frame = requestAnimationFrame(() => {
+      const menu = filterMenuRef.current;
+      (menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')
+        ?? menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"]'))?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [filterMenuOpen]);
+
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      if (!filterMenuRef.current?.contains(event.target as Node)) setFilterMenuOpen(false);
+    };
+    const isCovered = () => !filterMenuRef.current || Boolean(filterMenuRef.current.closest("[inert]"));
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || isCovered()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setFilterMenuOpen(false);
+      filterButtonRef.current?.focus();
+    };
+    const removeBack = registerOverlayBack(() => {
+      if (isCovered()) return false;
+      setFilterMenuOpen(false);
+      filterButtonRef.current?.focus();
+      return true;
+    });
+    document.addEventListener("pointerdown", closeOnOutsidePress, true);
+    document.addEventListener("keydown", closeOnEscape, true);
+    return () => {
+      removeBack();
+      document.removeEventListener("pointerdown", closeOnOutsidePress, true);
+      document.removeEventListener("keydown", closeOnEscape, true);
+    };
+  }, [filterMenuOpen]);
+
+  useEffect(() => {
+    setFilterMenuOpen(false);
+  }, [tab, favKind, active]);
+
+  useEffect(() => {
+    if (!capabilities.posts && favKind === "post") setFavKind("video");
+  }, [capabilities.posts, favKind]);
+
+  const showingPosts = capabilities.posts && tab === "fav" && favKind === "post";
+  const refreshFavorites = tab === "fav" && !showingPosts;
   const selectionMode = selectedIds.length > 0;
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const region = favRefreshRegionRef.current;
+    if (!scroller || !region || !active || tab !== "fav" || selectionMode) {
+      pullDistanceRef.current = 0;
+      setPullStage("idle");
+      return;
+    }
+    let tracking = false;
+    let activePointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let currentPull = 0;
+    let armedHaptic = false;
+    let suppressClick = false;
+    let suppressTimer = 0;
+    let stage: "idle" | "pulling" | "ready" = "idle";
+    let pointerWindowBound = false;
+
+    const inRefreshRegion = (target: EventTarget | null) =>
+      target instanceof Element
+      && region.contains(target)
+      && !target.closest("input, textarea, select, [role=menu]");
+
+    const syncIndicatorHeight = (height: number) => {
+      pullDistanceRef.current = height;
+      const indicator = pullIndicatorRef.current;
+      if (indicator) indicator.style.height = `${Math.round(height)}px`;
+    };
+
+    const setStage = (next: "idle" | "pulling" | "ready") => {
+      if (stage === next) return;
+      stage = next;
+      setPullStage(next);
+    };
+
+    const unbindWindowPointer = () => {
+      if (!pointerWindowBound) return;
+      pointerWindowBound = false;
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+    };
+
+    const resetGesture = () => {
+      tracking = false;
+      activePointerId = null;
+      currentPull = 0;
+      armedHaptic = false;
+      unbindWindowPointer();
+      syncIndicatorHeight(0);
+      setStage("idle");
+    };
+
+    const updatePull = (dx: number, dy: number, threshold: number, event: Event) => {
+      if (dy <= 0 || Math.abs(dx) > Math.abs(dy)) {
+        if (currentPull === 0) {
+          tracking = false;
+          activePointerId = null;
+          unbindWindowPointer();
+        }
+        return;
+      }
+      if (scroller.scrollTop > 1) {
+        resetGesture();
+        return;
+      }
+      if (dy > threshold) {
+        if (event.cancelable) event.preventDefault();
+        currentPull = Math.min(84, (dy - threshold) * 0.48);
+        syncIndicatorHeight(currentPull);
+        setStage(currentPull >= 54 ? "ready" : "pulling");
+        if (currentPull >= 54 && !armedHaptic) {
+          armedHaptic = true;
+          triggerHaptic("tap");
+        } else if (currentPull < 54) {
+          armedHaptic = false;
+        }
+      }
+    };
+
+    const finishGesture = (cancelled: boolean) => {
+      if (!tracking) return;
+      const engaged = currentPull > 0;
+      const shouldRefresh = !cancelled && currentPull >= 54 && !pullRefreshingRef.current;
+      resetGesture();
+      if (engaged) {
+        suppressClick = true;
+        window.clearTimeout(suppressTimer);
+        suppressTimer = window.setTimeout(() => { suppressClick = false; }, 160);
+      }
+      if (shouldRefresh) {
+        void refreshFavoritesRef.current();
+      }
+    };
+
+    const clearClickSuppression = () => {
+      window.clearTimeout(suppressTimer);
+      suppressTimer = 0;
+      suppressClick = false;
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      clearClickSuppression();
+      if (pullRefreshingRef.current || event.touches.length !== 1 || scroller.scrollTop > 1 || !inRefreshRegion(event.target)) {
+        tracking = false;
+        return;
+      }
+      const touch = event.touches[0];
+      tracking = true;
+      activePointerId = null;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      currentPull = 0;
+      armedHaptic = false;
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (!tracking || activePointerId !== null || event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      updatePull(touch.clientX - startX, touch.clientY - startY, 8, event);
+    };
+
+    const onTouchEnd = () => {
+      if (activePointerId !== null) return;
+      finishGesture(false);
+    };
+
+    const onTouchCancel = () => {
+      if (activePointerId !== null) return;
+      finishGesture(true);
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      clearClickSuppression();
+      if (event.pointerType === "touch" || !event.isPrimary || event.button !== 0) return;
+      if (pullRefreshingRef.current || scroller.scrollTop > 1 || !inRefreshRegion(event.target)) return;
+      tracking = true;
+      activePointerId = event.pointerId;
+      startX = event.clientX;
+      startY = event.clientY;
+      currentPull = 0;
+      armedHaptic = false;
+      if (!pointerWindowBound) {
+        pointerWindowBound = true;
+        window.addEventListener("pointermove", onPointerMove, { passive: false });
+        window.addEventListener("pointerup", onPointerUp);
+        window.addEventListener("pointercancel", onPointerCancel);
+      }
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (!tracking || activePointerId !== event.pointerId) return;
+      updatePull(event.clientX - startX, event.clientY - startY, 12, event);
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      if (activePointerId !== event.pointerId) return;
+      finishGesture(false);
+    };
+
+    const onPointerCancel = (event: PointerEvent) => {
+      if (activePointerId !== event.pointerId) return;
+      finishGesture(true);
+    };
+
+    const onClickCapture = (event: MouseEvent) => {
+      if (!suppressClick) return;
+      suppressClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
+    region.addEventListener("touchstart", onTouchStart, { passive: true });
+    region.addEventListener("touchmove", onTouchMove, { passive: false });
+    region.addEventListener("touchend", onTouchEnd, { passive: true });
+    region.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    region.addEventListener("pointerdown", onPointerDown);
+    region.addEventListener("click", onClickCapture, true);
+    return () => {
+      window.clearTimeout(suppressTimer);
+      unbindWindowPointer();
+      region.removeEventListener("touchstart", onTouchStart);
+      region.removeEventListener("touchmove", onTouchMove);
+      region.removeEventListener("touchend", onTouchEnd);
+      region.removeEventListener("touchcancel", onTouchCancel);
+      region.removeEventListener("pointerdown", onPointerDown);
+      region.removeEventListener("click", onClickCapture, true);
+    };
+  }, [active, selectionMode, tab]);
   const limitKey = tab === "history" ? "history" : showingPosts ? "favPost" : "favVideo";
-  const ids = tab === "history" ? history.map((h) => h.id) : showingPosts ? postFavs : favs;
+  const favoriteUnwatchedCount = (id: number, detail: Detail) =>
+    unwatchedEpisodeCount(detail, history.find(h => h.id === id));
+  const favoriteWatchStateOf = (id: number, detail: Detail) =>
+    favoriteWatchState(detail, history.find(h => h.id === id));
+  const filteredFavIds = useMemo(
+    () => (refreshFavorites
+      ? filterFavoriteVideoIds(favs, videoCache, favFilter, favSeriesFilter, favoriteWatchStateOf)
+      : favs),
+    [refreshFavorites, favs, videoCache, favFilter, favSeriesFilter, history, favEpCounts],
+  );
+  const favoriteFilterData = useMemo(() => {
+    const watchCounts = { all: 0, watching: 0, watched: 0 };
+    const seriesCounts = { all: 0, ongoing: 0, finished: 0 };
+    for (const id of favs) {
+      const detail = videoCache[id];
+      if (!detail) continue;
+      const watch = favoriteWatchStateOf(id, detail);
+      const series: "ongoing" | "finished" = detail.is_finished ? "finished" : "ongoing";
+      if (favSeriesFilter === "all" || series === favSeriesFilter) {
+        watchCounts.all++;
+        if (watch) watchCounts[watch]++;
+      }
+      if (favFilter === "all" || watch === favFilter) {
+        seriesCounts.all++;
+        seriesCounts[series]++;
+      }
+    }
+    return { watchCounts, seriesCounts };
+  }, [favs, videoCache, history, favEpCounts, favFilter, favSeriesFilter]);
+  const activeFavoriteFilterLabel = favFilter === "watching" ? tr("未看完")
+    : favFilter === "watched" ? tr("已看完") : "";
+  const activeFavoriteFilterCount = favFilter === "watching" ? favoriteFilterData.watchCounts.watching
+    : favFilter === "watched" ? favoriteFilterData.watchCounts.watched : 0;
+  const activeSeriesFilterLabel = favSeriesFilter === "ongoing" ? tr("连载中")
+    : favSeriesFilter === "finished" ? tr("已完结") : "";
+  const activeSeriesFilterCount = favSeriesFilter === "ongoing" ? favoriteFilterData.seriesCounts.ongoing
+    : favSeriesFilter === "finished" ? favoriteFilterData.seriesCounts.finished : 0;
+  const activeFilterCount = (favFilter !== "all" ? 1 : 0) + (favSeriesFilter !== "all" ? 1 : 0);
+  const activeFilterSummary = [
+    favFilter !== "all" ? `${activeFavoriteFilterLabel} ${activeFavoriteFilterCount}` : "",
+    favSeriesFilter !== "all" ? `${activeSeriesFilterLabel} ${activeSeriesFilterCount}` : "",
+  ].filter(Boolean).join(" · ");
+  const ids = tab === "history" ? history.map((h) => h.id) : showingPosts ? postFavs : filteredFavIds;
   const visibleIds = ids.slice(0, limits[limitKey]);
   const hasMore = visibleIds.length < ids.length;
   const videoCards = !showingPosts ? visibleIds.map(id => videoCache[id]).filter((card): card is Detail => !!card) : [];
   const postCards = showingPosts ? visibleIds.map(id => postCache[id]).filter((card): card is Post => !!card) : [];
   const cardsCount = showingPosts ? postCards.length : videoCards.length;
   const failed = failedIds.filter(id => visibleIds.includes(id));
-  const idsKey = visibleIds.join(",");
+  // Filter pills show live category counts, so every favorite detail is needed
+  // even before the user selects a filter.
+  const filterNeedsAllDetails = refreshFavorites;
+  const hydrateIds = filterNeedsAllDetails ? favs : visibleIds;
+  const hydrateKey = hydrateIds.join(",");
+  const filteringHydrating = filterNeedsAllDetails && loading
+    && favs.some(id => !videoCache[id] && !failedIds.includes(id));
+  const filterFailedIds = filterNeedsAllDetails ? failedIds.filter(id => favs.includes(id)) : [];
+  const filterEmpty = filterNeedsAllDetails && (favFilter !== "all" || favSeriesFilter !== "all")
+    && favs.length > 0 && !loading && !filterFailedIds.length && filteredFavIds.length === 0;
   const favoriteStateUnknown = tab === "fav" && !!user && !accountSync.favoritesKnown && favs.length === 0 && postFavs.length === 0;
   const favoriteSyncFailed = favoriteStateUnknown && !accountSync.busy;
   const syncingFavorites = favoriteStateUnknown && !favoriteSyncFailed;
@@ -103,19 +514,15 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     if (Object.keys(toSeed).length > 0) seedFavoriteEpisodes(toSeed);
   }, [favs, videoCache, history, favEpCounts, seedFavoriteEpisodes]);
 
-  const updatedFavCount = tab === "fav" && favKind === "video"
-    ? videoCards.reduce((count, c) => (
-      !blockReason(c.tags) && unwatchedNewEpisodes(c, progressOf(c.id), favEpCounts[c.id]) > 0 ? count + 1 : count
-    ), 0)
-    : 0;
-
   useEffect(() => {
-    if (!active) { refreshedFavorites.current.clear(); return; }
+    // Keep validated favorite ids across tab switches; returning to Profile must
+    // not revalidate every favorite. Pull-to-refresh clears this set explicitly.
+    if (!active) return;
     let alive = true;
-    const refreshFavorites = tab === "fav" && !showingPosts;
+    const targetIds = filterNeedsAllDetails ? favs : visibleIds;
     const missing = showingPosts
-      ? visibleIds.filter(id => !postCacheRef.current[id])
-      : visibleIds.filter(id => !videoCacheRef.current[id] || (refreshFavorites && !refreshedFavorites.current.has(id)));
+      ? targetIds.filter(id => !postCacheRef.current[id])
+      : targetIds.filter(id => !videoCacheRef.current[id] || (refreshFavorites && !refreshedFavorites.current.has(id)));
     setFailedIds([]);
     if (!missing.length) { setLoading(false); return; }
     setLoading(true);
@@ -157,12 +564,13 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       })();
     }
     return () => { alive = false; };
-  }, [active, idsKey, tab, showingPosts, reload]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, hydrateKey, tab, showingPosts, refreshFavorites, filterNeedsAllDetails, reload]);
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
     const scroller = scrollRef.current;
-    if (!active || !hasMore || loading || !sentinel || !scroller) return;
+    if (!active || !hasMore || loading || !cardsCount || !sentinel || !scroller) return;
     const observer = new IntersectionObserver(entries => {
       if (!entries[0]?.isIntersecting) return;
       observer.disconnect();
@@ -170,7 +578,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     }, { root: scroller, rootMargin: "300px 0px" });
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [active, hasMore, limitKey, loading, visibleIds.length]);
+  }, [active, cardsCount, hasMore, limitKey, loading, visibleIds.length]);
 
   const confirmLogout = async () => {
     if (logoutPending.current) return;
@@ -181,25 +589,10 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
       await logout();
       if (mounted.current) setLogoutOpen(false);
     } catch (error) {
-      if (mounted.current) setLogoutError(error instanceof Error ? error.message : "退出失败，请重试");
+      if (mounted.current) setLogoutError(error instanceof Error ? error.message : tr("退出失败，请重试"));
     } finally {
       logoutPending.current = false;
       if (mounted.current) setLogoutBusy(false);
-    }
-  };
-
-  const clearWatchHistory = async () => {
-    if (clearing.current) return;
-    clearing.current = true;
-    setClearBusy(true); setClearError("");
-    try {
-      await clearHistory();
-      if (mounted.current) setClearOpen(false);
-    } catch (error) {
-      if (mounted.current) setClearError(error instanceof Error ? error.message : "清空失败，观看记录已保留，请重试");
-    } finally {
-      clearing.current = false;
-      if (mounted.current) setClearBusy(false);
     }
   };
 
@@ -209,6 +602,25 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
   const beginSelection = (id: number) => {
     setSelectedIds(current => current.includes(id) ? current : [...current, id]);
   };
+  /* Re-tapping the active Profile tab restores the default favorites landing. */
+  useEffect(() => {
+    const reset = () => {
+      setTab("fav");
+      setFavKind("video");
+      setFavFilter("all");
+      setFavSeriesFilter("all");
+      setFilterMenuOpen(false);
+      setSelectedIds([]);
+      setRemoveOpen(false);
+      setRemoveError("");
+      setFailedIds([]);
+      scrollRef.current?.scrollTo({ top: 0 });
+    };
+    window.addEventListener("hg:profile-reset", reset);
+    return () => window.removeEventListener("hg:profile-reset", reset);
+  }, []);
+  const allSelected = ids.length > 0 && ids.every((id) => selectedIds.includes(id));
+  const selectAll = () => setSelectedIds([...ids]);
   const confirmRemoveSelected = async () => {
     if (removalPending.current || !selectedIds.length) return;
     const generation = accountGeneration();
@@ -220,7 +632,8 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     try {
       if (!current()) return;
       if (tab === "history") {
-        await removeHistory(targets);
+        if (history.length > 0 && history.every((h) => targets.includes(h.id))) await clearHistory();
+        else await removeHistory(targets);
         if (!current()) return;
       } else {
         const failed: number[] = [];
@@ -237,16 +650,16 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
         if (failed.length) {
           if (!current()) return;
           setSelectedIds(failed);
-          throw new Error(failed.length === targets.length ? "移除失败，请重试" : `已移除 ${targets.length - failed.length} 项，${failed.length} 项失败，请重试`);
+          throw new Error(failed.length === targets.length ? tr("移除失败，请重试") : tr("已移除 {0} 项，{1} 项失败，请重试", targets.length - failed.length, failed.length));
         }
       }
       if (current()) {
         setSelectedIds([]);
         setRemoveOpen(false);
-        toast(tab === "history" ? `已删除 ${targets.length} 条观看历史` : `已取消收藏 ${targets.length} 项`, "info");
+        toast(tab === "history" ? tr("已删除 {0} 条观看历史", targets.length) : tr("已取消收藏 {0} 项", targets.length), "info");
       }
     } catch (error) {
-      if (current()) setRemoveError(error instanceof Error ? error.message : "移除失败，请重试");
+      if (current()) setRemoveError(error instanceof Error ? error.message : tr("移除失败，请重试"));
     } finally {
       removalPending.current = false;
       if (current()) setRemoving(false);
@@ -255,103 +668,229 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
 
   return (
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
-      <div className="ios-page-heading shrink-0 flex items-center">
-        <h1 className="ios-page-title text-on">我的</h1>
+      <div className={`ios-page-heading shrink-0 flex items-center ${scrolled ? "is-scrolled" : ""}`}>
+        <h1 className="ios-page-title text-on">{tr("我的")}</h1>
         {isMobile && (
-          <Button onClick={() => push({ kind: "settings" })} aria-label="设置"
-            className="ios-icon-button ml-auto">
-            <ISettings size={17} strokeWidth={1.7} />
-          </Button>
+          <div className="ml-auto flex items-center gap-2">
+            <Button onClick={() => setScanOpen(true)} aria-label={tr("扫一扫")}
+              className="ios-icon-button">
+              <IScan size={17} strokeWidth={1.7} />
+            </Button>
+            <Button onClick={() => push({ kind: "settings" })} aria-label={tr("设置")}
+              className="ios-icon-button">
+              <ISettingsF size={19} />
+            </Button>
+          </div>
         )}
       </div>
 
-      <div ref={scrollRef} className="ios-page-body flex-1 scroll-y pt-2 pb-24">
+      <div ref={scrollRef} {...tabSwipe} style={{ touchAction: "pan-y" }}
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
+        className="ios-page-body flex-1 scroll-y pt-2 pb-24">
+        <div className="min-h-full flex flex-col">
         {/* 资料卡：已登录 / 未登录（点开登录抽屉） */}
         {user ? (
-          <Surface className="ios-account-card flex items-center gap-3.5 a-rise">
-            <Avatar size={56} name={user.nickname} hue={280} ring />
-            <div className="flex-1 min-w-0">
-              <div className="text-[16px] font-bold text-on truncate">{user.nickname}</div>
-              <div className="text-[12px] text-mut mt-0.5">@{user.username} · ID {user.id}</div>
-              <div className="flex gap-3 mt-2 text-[12px] text-mut">
-                <span>点赞 <b className="text-on">{fmt(user.counts?.like)}</b></span>
-                <span>收藏 <b className="text-on">{fmt(user.counts?.collect)}</b></span>
-                <span>关注 <b className="text-on">{fmt(user.counts?.following)}</b></span>
+          <Surface className="ios-account-card shrink-0 flex flex-col gap-3 a-rise">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <Avatar size={56} name={user.nickname} hue={280} ring />
+              <div className="flex-1 min-w-0">
+                <div className="text-[16px] font-bold text-on truncate">{user.nickname}</div>
+                <div className="text-[12px] text-mut mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                  <span className="truncate max-w-full">@{user.username}</span>
+                  <span className="whitespace-nowrap">· ID {user.id}</span>
+                </div>
               </div>
+              <Button onClick={() => { setLogoutError(""); setLogoutOpen(true); }}
+                className="ios-icon-button" aria-label={tr("退出登录")}>
+                <ILogout size={17} />
+              </Button>
             </div>
-            <Button onClick={() => { setLogoutError(""); setLogoutOpen(true); }}
-              className="ios-icon-button" aria-label="退出登录">
-              <ILogout size={17} />
-            </Button>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-mut tabular-nums">
+              <span className="whitespace-nowrap">{tr("点赞")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.like)}</b></span>
+              <span className="whitespace-nowrap">{tr("收藏")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.collect)}</b></span>
+              <span className="whitespace-nowrap">{tr("关注")}{" "}<b className="text-on font-semibold">{fmt(user.counts?.following)}</b></span>
+            </div>
           </Surface>
-        ) : (
+        ) : capabilities.account ? (
           <Button onClick={() => setLoginOpen(true)}
-            className="ios-account-card w-full text-left flex items-center gap-3.5 pressable a-rise">
+            className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 pressable a-rise">
             <Avatar size={56} icon={<IUser size={26} />} hue={220} ring />
             <div className="flex-1 min-w-0">
-              <div className="text-[16px] font-bold text-on">未登录</div>
-              <div className="text-[12px] text-mut mt-0.5">登录后查看账号收藏、关注和观看记录</div>
-              <div className="flex gap-3 mt-2 text-[12px] text-mut">
-                <span>收藏 <b className="text-on">{favs.length + postFavs.length}</b></span>
-                <span>观看 <b className="text-on">{history.length}</b></span>
+              <div className="text-[16px] font-bold text-on">{tr("未登录")}</div>
+              <div className="text-[12px] text-mut mt-0.5">{tr("登录后查看账号收藏、关注和观看记录")}</div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[12px] text-mut">
+                <span className="whitespace-nowrap">{tr("收藏")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
+                <span className="whitespace-nowrap">{tr("观看")}{" "}<b className="text-on">{history.length}</b></span>
               </div>
             </div>
-            <span className="inline-flex items-center gap-0.5 h-9 pl-3.5 pr-2.5 rounded-full bg-primary text-on-primary text-[13px] font-semibold shrink-0">
-              登录<IChevR size={14} />
+            <span className="inline-flex items-center gap-0.5 h-9 pl-3.5 pr-2.5 rounded-full bg-primary text-on-primary text-[13px] font-semibold shrink-0">{tr("登录")}<IChevR size={14} />
             </span>
           </Button>
+        ) : (
+          <Surface className="ios-account-card shrink-0 w-full text-left flex items-center gap-3.5 a-rise">
+            <Avatar size={56} icon={<IUser size={26} />} hue={220} ring />
+            <div className="flex-1 min-w-0">
+              <div className="text-[16px] font-bold text-on">{tr("本机片库")}</div>
+              <div className="text-[12px] text-mut mt-0.5">{tr("当前视频源仅支持本地收藏与观看记录")}</div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 text-[12px] text-mut">
+                <span className="whitespace-nowrap">{tr("收藏")}{" "}<b className="text-on">{favs.length + postFavs.length}</b></span>
+                <span className="whitespace-nowrap">{tr("观看")}{" "}<b className="text-on">{history.length}</b></span>
+              </div>
+            </div>
+          </Surface>
         )}
 
-        {user && accountSync.error && <div role="alert" className="mt-3 rounded-(--r-sm) bg-s3 px-3.5 py-3 text-[13px] flex flex-wrap items-center justify-between gap-2">
-          <p className="text-danger break-words flex-1 min-w-[200px]">{accountSync.error}</p>
-          <Button disabled={accountSync.busy} onClick={() => { void syncAccount({ manual: true }).catch(() => {}); }}
-            className="inline-flex items-center min-h-9 -mx-2 px-2 text-primary font-semibold shrink-0">{accountSync.busy ? "正在重试…" : "重试同步"}</Button>
+        {user && capabilities.account && accountSync.error && <div role="alert" className="mt-3 shrink-0 rounded-(--r-sm) bg-s3 px-3.5 py-3 text-[13px] flex flex-wrap items-center justify-between gap-2">
+          <p className={`${accountSync.authError ? "text-on" : "text-danger"} break-words flex-1 min-w-[200px]`}>{accountSync.error}</p>
+          <div className="flex items-center gap-2 shrink-0">
+            {accountSync.authError && (
+              <Button onClick={() => setLoginOpen(true)}
+                className="inline-flex items-center min-h-9 px-3 rounded-full bg-primary text-on-primary text-[12px] font-semibold shrink-0">{tr("重新登录")}</Button>
+            )}
+            <Button disabled={accountSync.busy} onClick={() => { void syncAccount({ manual: true }).catch(() => {}); }}
+              className="inline-flex items-center min-h-9 -mx-2 px-2 text-primary font-semibold shrink-0">{accountSync.busy ? tr("正在重试…") : tr("重试同步")}</Button>
+          </div>
         </div>}
 
         {/* 关注 / 我的主页 */}
-        {user && (
-          <CollectionLinks className="ios-profile-links mt-4">
-            <CollectionLink icon={<IHeart size={18} />} title="我的关注"
+        {user && capabilities.account && (
+          <CollectionLinks className="ios-profile-links mt-4 shrink-0">
+            <CollectionLink icon={<IHeart size={18} />} title={tr("我的关注")}
               onClick={() => push({ kind: "following" })} />
-            <CollectionLink icon={<IUserF size={18} />} title="我的主页"
+            <CollectionLink icon={<IUser size={18} />} title={tr("我的主页")}
               onClick={() => push({ kind: "user", id: user.id, name: user.nickname })} />
           </CollectionLinks>
         )}
 
         {/* 我的内容 */}
-        <SegmentedControl className="mt-4" aria-label="我的内容" activeIndex={tab === "fav" ? 0 : 1}>
-          {([["fav", "我的收藏"], ["history", "观看历史"]] as const).map(([k, l]) => (
+        <SegmentedControl className="mt-4 shrink-0" aria-label={tr("我的内容")} activeIndex={tabIndex}>
+          {([["fav", tr("我的收藏")], ["history", tr("观看历史")]] as const).map(([k, l]) => (
             <Button aria-pressed={tab === k} key={k} onClick={() => { setTab(k); setSelectedIds([]); }}>{l}</Button>
           ))}
         </SegmentedControl>
 
-        {tab === "fav" && !favoriteStateUnknown && (favs.length > 0 || postFavs.length > 0 || favKind === "post") && (
-          <div className="mt-2.5 flex items-center gap-2" role="group" aria-label="收藏内容类型">
-            <Button aria-pressed={favKind === "video"} onClick={() => { setFavKind("video"); setSelectedIds([]); }} className="ios-filter-pill">
-              短剧{favs.length ? ` ${favs.length}` : ""}
-            </Button>
-            <Button aria-pressed={favKind === "post"} onClick={() => { setFavKind("post"); setSelectedIds([]); }} className="ios-filter-pill">
-              帖子{postFavs.length ? ` ${postFavs.length}` : ""}
-            </Button>
-            {updatedFavCount > 0 && (
-              <span role="status" className="ml-auto text-[12px] font-semibold text-primary">
-                {updatedFavCount} 部有新集
-              </span>
-            )}
+        {tab === "fav" && !favoriteStateUnknown && (favs.length > 0 || (capabilities.posts && (postFavs.length > 0 || favKind === "post"))) && (
+          <div className="mt-2.5 shrink-0 flex items-center gap-2" role="group" aria-label={tr("收藏内容类型")}>
+            <div className="flex items-center gap-2">
+              <Button aria-pressed={favKind === "video"} onClick={() => { setFavKind("video"); setSelectedIds([]); }} className="ios-filter-pill gap-1.5">
+                <span>{tr("视频")}</span>
+                <span data-favorite-short-total className="text-[12px] opacity-80 tabular-nums">{favoriteFilterData.seriesCounts.all}</span>
+              </Button>
+              {capabilities.posts && (
+                <Button aria-pressed={favKind === "post"} onClick={() => { setFavKind("post"); setFavFilter("all"); setFavSeriesFilter("all"); setSelectedIds([]); }} className="ios-filter-pill gap-1.5">
+                  <span>{tr("帖子")}</span>
+                  {postFavs.length > 0 && <span className="text-[12px] opacity-80 tabular-nums">{postFavs.length}</span>}
+                </Button>
+              )}
+            </div>
+            <div className="ml-auto flex items-center gap-1.5">
+              {favKind === "video" && favs.length > 0 && (
+                <div ref={filterMenuRef} className="relative" role="group" aria-label={tr("收藏筛选")}>
+                <Button ref={filterButtonRef} data-favorite-filter-trigger
+                  aria-label={activeFilterCount ? `${tr("收藏筛选")}: ${activeFilterSummary}` : tr("收藏筛选")}
+                  aria-haspopup="menu" aria-expanded={filterMenuOpen} aria-pressed={activeFilterCount > 0}
+                  className={`ios-filter-pill ${activeFilterCount === 0 ? "is-icon" : "is-labeled"}`}
+                  onClick={() => setFilterMenuOpen(current => !current)}>
+                  {activeFilterCount > 0 && (
+                    <span data-favorite-filter-summary className="ios-filter-active-label">{tr("筛选")} {activeFilterCount}</span>
+                  )}
+                  <IFilter size={19} strokeWidth={1.8} />
+                </Button>
+                {filterMenuOpen && (
+                  <div className="ios-filter-menu" role="menu" aria-label={tr("收藏筛选")} onKeyDownCapture={event => {
+                    const entries = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+                    const index = entries.indexOf(document.activeElement as HTMLButtonElement);
+                    if (event.key === "Escape") {
+                      event.preventDefault(); event.stopPropagation(); setFilterMenuOpen(false);
+                      filterButtonRef.current?.focus();
+                    } else if (event.key === "Tab") {
+                      setFilterMenuOpen(false);
+                    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+                      event.preventDefault(); event.stopPropagation();
+                      const next = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1
+                        : (index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length;
+                      entries[next]?.focus();
+                    }
+                  }}>
+                    <div className="ios-filter-menu-section">
+                      <span className="ios-filter-menu-title">{tr("观看状态")}</span>
+                      <button type="button" data-favorite-watch-filter-option="all" role="menuitemradio" aria-checked={favFilter === "all"}
+                        className="ios-filter-menu-any"
+                        onClick={() => { setFavFilter("all"); setFailedIds([]); setSelectedIds([]); }}>
+                        {tr("不限")} {favoriteFilterData.watchCounts.all}
+                      </button>
+                    </div>
+                    {([
+                      ["watching", tr("未看完"), favoriteFilterData.watchCounts.watching],
+                      ["watched", tr("已看完"), favoriteFilterData.watchCounts.watched],
+                    ] as const).map(([key, label, count]) => (
+                      <Button key={`watch-${key}`} data-favorite-watch-filter-option={key} role="menuitemradio" aria-checked={favFilter === key}
+                        onClick={() => { setFavFilter(key); setFailedIds([]); setSelectedIds([]); }}>
+                        <span>{label}</span>
+                        <span className="ios-filter-menu-side">
+                          {favFilter === key && <ICheck size={13} strokeWidth={2.2} aria-hidden="true" />}
+                          <span className="ios-filter-menu-count">{count}</span>
+                        </span>
+                      </Button>
+                    ))}
+                    <div className="ios-filter-menu-section" style={{ borderTop: "1px solid var(--ios-edge)", marginTop: 4, paddingTop: 9 }}>
+                      <span className="ios-filter-menu-title">{tr("连载状态")}</span>
+                      <button type="button" data-favorite-series-filter-option="all" role="menuitemradio" aria-checked={favSeriesFilter === "all"}
+                        className="ios-filter-menu-any"
+                        onClick={() => { setFavSeriesFilter("all"); setSelectedIds([]); }}>
+                        {tr("不限")} {favoriteFilterData.seriesCounts.all}
+                      </button>
+                    </div>
+                    {([
+                      ["ongoing", tr("连载中"), favoriteFilterData.seriesCounts.ongoing],
+                      ["finished", tr("已完结"), favoriteFilterData.seriesCounts.finished],
+                    ] as const).map(([key, label, count]) => (
+                      <Button key={`series-${key}`} data-favorite-series-filter-option={key} role="menuitemradio" aria-checked={favSeriesFilter === key}
+                        onClick={() => { setFavSeriesFilter(key); setSelectedIds([]); }}>
+                        <span>{label}</span>
+                        <span className="ios-filter-menu-side">
+                          {favSeriesFilter === key && <ICheck size={13} strokeWidth={2.2} aria-hidden="true" />}
+                          <span className="ios-filter-menu-count">{count}</span>
+                        </span>
+                      </Button>
+                    ))}
+                    <Button onClick={() => { setFilterMenuOpen(false); filterButtonRef.current?.focus(); }}
+                      className="ios-filter-menu-done">
+                      {tr("完成")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+              )}
+            </div>
           </div>
         )}
+        {filteringHydrating && (
+          <span role="status" className="mt-1 shrink-0 block text-[12px] text-mut">{tr("正在加载收藏内容…")}</span>
+        )}
 
-        {selectionMode && <div role="region" aria-label="批量管理" className="sticky top-0 z-20 -mx-1 mt-2 flex items-center gap-2 bg-bg/95 px-1 py-2 text-[13px] backdrop-blur">
-          <span className="font-semibold text-on">已选 {selectedIds.length} 项</span>
-          <Button className="ml-auto px-2 text-primary" onClick={() => { setSelectedIds([]); setRemoveError(""); }}>取消</Button>
-          <Button variant="danger" className="rounded-(--r-ctl) px-3" onClick={() => { setRemoveError(""); setRemoveOpen(true); }}>移除</Button>
+        {selectionMode && <div role="region" aria-label={tr("批量管理")} className="sticky top-0 z-20 -mx-1 mt-2 shrink-0 flex items-center gap-2 bg-bg/95 px-1 py-2 text-[13px] backdrop-blur">
+          <span className="font-semibold text-on">{tr("已选 {0} 项", selectedIds.length)}</span>
+          <Button disabled={allSelected} className="ml-auto px-2 text-primary disabled:opacity-40" onClick={selectAll}>{tr("全选")}</Button>
+          <Button className="px-2 text-primary" onClick={() => { setSelectedIds([]); setRemoveError(""); }}>{tr("取消")}</Button>
+          <Button variant="danger" className="rounded-(--r-ctl) px-3" onClick={() => { setRemoveError(""); setRemoveOpen(true); }}>{tr("移除")}</Button>
         </div>}
 
-        <div className="mt-3" aria-busy={loading || syncingFavorites}>
+        <div ref={favRefreshRegionRef} data-favorite-refresh-region className="mt-3 flex-1" aria-busy={loading || syncingFavorites}>
+          {tab === "fav" && (pullRefreshing || pullStage !== "idle") && (
+            <div ref={pullIndicatorRef} role="status" data-favorite-pull-indicator className="mb-2 flex items-center justify-center gap-2 text-[12px] text-mut overflow-hidden"
+              style={{ height: pullRefreshing ? 38 : Math.round(pullDistanceRef.current) }}>
+              {pullRefreshing
+                ? <Loader className="w-4 h-4 spinner" />
+                : <IRefresh size={14} className={pullStage === "ready" ? "text-primary rotate-180 transition-transform" : "transition-transform"} />}
+              <span>{pullRefreshing ? tr("正在检查收藏更新…") : pullStage === "ready" ? tr("松开检查更新") : tr("下拉检查收藏更新")}</span>
+            </div>
+          )}
           {favoriteSyncFailed ? (
-            <Empty icon={<IStar size={24} />} title="收藏状态未知"
-              sub="账号同步未完成，暂时无法确认收藏内容。" action="重试"
-              onAction={() => { void syncAccount({ manual: true }).catch(() => {}); }} />
+            <Empty icon={<IStar size={24} />} title={tr("收藏状态未知")}
+              sub={accountSync.authError ? tr("登录已过期，重新登录后继续同步") : tr("账号同步未完成，暂时无法确认收藏内容。")}
+              action={accountSync.authError ? tr("重新登录") : tr("重试")}
+              onAction={() => { if (accountSync.authError) setLoginOpen(true); else void syncAccount({ manual: true }).catch(() => {}); }} />
           ) : syncingFavorites ? (
             <FavoriteSyncState wide={wide} />
           ) : loading && !cardsCount ? (
@@ -361,7 +900,7 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
               {postCards.map((p) => {
                 const reason = blockReason(p.tags);
                 return <MediaCard key={p.id} blockedReason={reason} title={p.title} cover={p.cover}
-                  subtitle={p.tags?.slice(0, 2).join(" · ") || `${fmt(p.hot)} 次浏览`}
+                  subtitle={p.tags?.slice(0, 2).join(" · ") || tr("{0} 次浏览", fmt(p.hot))}
                   selectionMode={selectionMode} selected={selectedIds.includes(p.id)} onLongPress={() => beginSelection(p.id)}
                   onOpen={() => {
                     if (selectionMode) { toggleSelection(p.id); return; }
@@ -377,14 +916,15 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                 const reason = blockReason(c.tags);
                 const latestCount = detailEpisodeCount(c);
                 const unwatchedNew = tab === "fav" ? unwatchedNewEpisodes(c, progress, favEpCounts[c.id]) : 0;
+                const unwatchedLeft = tab === "fav" ? favoriteUnwatchedCount(c.id, c) : 0;
                 const tagLine = c.tags?.slice(0, 2).join(" · ");
-                const subtitle = unwatchedNew > 0
-                  ? [c.is_finished ? `全 ${latestCount} 集` : `更新至 ${latestCount} 集`, tagLine].filter(Boolean).join(" · ")
-                  : tagLine;
+                const episodeTotal = latestCount || c.episode_count;
+                const cardBadge = tab === "fav" && favFilter === "watching"
+                  ? tr("未看 {0} 集", unwatchedLeft)
+                  : c.is_finished ? tr("全 {0} 集", episodeTotal) : tr("更新至 {0} 集", episodeTotal);
                 return <MediaCard key={c.id} blockedReason={reason} title={c.title} cover={c.cover} score={c.score}
-                  badge={unwatchedNew > 0 ? `新更 ${unwatchedNew} 集` : (c.is_finished ? "已完结" : `${latestCount || c.episode_count} 集`)}
-                  badgeTone={unwatchedNew > 0 ? "update" : "default"}
-                  subtitle={subtitle}
+                  badge={cardBadge} badgeTone={tab === "fav" && favFilter === "watching" ? "update" : "default"}
+                  subtitle={tagLine}
                   progress={formatWatchProgress(progress, latestCount, c.is_finished)}
                   selectionMode={selectionMode} selected={selectedIds.includes(c.id)} onLongPress={() => beginSelection(c.id)}
                   onOpen={() => {
@@ -404,122 +944,123 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
                     const resume = resolveResumeTarget(c, progress);
                     push({
                       kind: "feed", videoIds: playableIds, index: targetIndex,
-                      title: tab === "fav" ? "我的收藏" : "观看历史", startEp: resume.startEp, startTime: resume.startTime,
+                      title: tab === "fav" ? tr("我的收藏") : tr("观看历史"), startEp: resume.startEp, startTime: resume.startTime,
                     });
                   }} />;
               })}
             </div>
+          ) : filterFailedIds.length ? (
+            <Empty icon={<IStar size={24} />} title={tr("收藏加载失败")}
+              sub={tr("部分收藏未能加载，筛选结果可能不完整。")} action={tr("重试")} onAction={() => setReload(n => n + 1)} />
+          ) : filterEmpty ? (
+            <Empty icon={<IStar size={24} />}
+              title={favFilter === "watching" ? tr("没有未看完的收藏")
+                : favFilter === "watched" ? tr("没有已看完的收藏")
+                  : favSeriesFilter === "finished" ? tr("没有已完结的收藏") : tr("没有连载中的收藏")}
+              sub={tr("当前筛选条件下没有收藏。")}
+              action={tr("查看全部收藏")} onAction={() => { setFavFilter("all"); setFavSeriesFilter("all"); }} />
           ) : failed.length ? (
             <Empty icon={tab === "fav" ? <IStar size={24} /> : <IClock size={24} />}
-              title={tab === "fav" ? "收藏加载失败" : "观看记录加载失败"}
-              sub="记录仍在，重试后继续浏览。" action="重试" onAction={() => setReload(n => n + 1)} />
+              title={tab === "fav" ? tr("收藏加载失败") : tr("观看记录加载失败")}
+              sub={tr("记录仍在，重试后继续浏览。")} action={tr("重试")} onAction={() => setReload(n => n + 1)} />
           ) : showingPosts ? (
-            <Empty icon={<IStar size={24} />} title="还没有收藏帖子"
-              sub="在吃瓜页面点收藏，之后就能在这里找到"
-              action="去看吃瓜" onAction={() => push({ kind: "posts" })} />
+            <Empty icon={<IStar size={24} />} title={tr("还没有收藏帖子")}
+              sub={tr("在帖子页面点收藏，之后就能在这里找到")}
+              action={tr("去看帖子")} onAction={() => push({ kind: "posts" })} />
           ) : (
             <Empty icon={tab === "fav" ? <IStar size={24} /> : <IClock size={24} />}
-              title={tab === "fav" ? "还没有收藏" : "还没有观看记录"}
-              sub={tab === "fav" ? "在剧集页点收藏，之后就能在这里找到" : "看过的剧集会出现在这里"}
-              action="去逛逛" onAction={() => push({ kind: "ranks" })} />
+              title={tab === "fav" ? tr("还没有收藏") : tr("还没有观看记录")}
+              sub={tab === "fav" ? tr("在视频页面点收藏，之后就能在这里找到") : tr("看过的视频会出现在这里")}
+              action={capabilities.catalog.rankings || capabilities.home || capabilities.search ? tr("去逛逛") : undefined}
+              onAction={capabilities.catalog.rankings ? () => push({ kind: "ranks" })
+                : capabilities.home ? () => setAppTab("home")
+                : capabilities.search ? () => setAppTab("search")
+                : undefined} />
           )}
-          {cardsCount > 0 && failed.length > 0 && <div role="status" className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-mut">
-            <span>{failed.length} 项内容加载失败，已加载内容仍可浏览。</span>
-            <Button disabled={loading} onClick={() => setReload(n => n + 1)} className="px-3 text-primary">重试失败内容</Button>
+          {cardsCount > 0 && (filterFailedIds.length > 0 || failed.length > 0) && <div role="status" className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-mut">
+            <span>{filterFailedIds.length > 0
+              ? favFilter === "all"
+                ? tr("{0} 项收藏详情未能加载，分类计数可能不完整。", filterFailedIds.length)
+                : tr("{0} 项收藏未能加载，筛选结果可能不完整。", filterFailedIds.length)
+              : tr("{0} 项内容加载失败，已加载内容仍可浏览。", failed.length)}</span>
+            <Button disabled={loading} onClick={() => setReload(n => n + 1)} className="px-3 text-primary">{tr("重试失败内容")}</Button>
           </div>}
-          {cardsCount > 0 && loading && <div className="flex justify-center py-3"><Loader label="加载更多内容" /></div>}
-          {ids.length > 0 && <p role="status" className="mt-3 text-[12px] text-mut">已显示 {cardsCount} / {ids.length} 项{user ? "账号记录" : "本机记录"}</p>}
+          {cardsCount > 0 && loading && <div className="flex justify-center py-3"><Loader label={tr("加载更多内容")} /></div>}
+          {ids.length > 0 && <p role="status" className="mt-3 text-[12px] text-mut">{tr("已显示 {0} / {1} 项{2}", cardsCount, ids.length, user ? tr("账号记录") : tr("本机记录"))}</p>}
           {hasMore && <div ref={sentinelRef} className="h-4" aria-hidden="true" />}
-          {tab === "history" && history.length > 0 && (
-            <Button disabled={clearBusy} aria-busy={clearBusy} onClick={() => { setClearError(""); setClearOpen(true); }} className="mt-3 w-full h-9 rounded-(--r-ctl) bg-s3 text-[13px] text-mut pressable">{clearBusy ? "正在清空…" : "清空观看历史"}</Button>
-          )}
-          {clearError && !clearOpen && <p role="alert" className="mt-2 text-[13px] text-danger">{clearError}</p>}
         </div>
 
-        <div className="text-center text-[12px] text-dim mt-5">HGhubX {APP_VERSION} · {platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows"} 客户端</div>
+        {isMobile && <div className="shrink-0 text-center text-[12px] text-dim mt-5">{tr("HGhubX {0} · {1} 客户端", APP_VERSION, platform === "android" ? "Android" : platform === "ios" ? "iOS" : platform === "harmony" ? "HarmonyOS" : platform === "macos" ? "macOS" : platform === "linux" ? "Linux" : "Windows")}</div>}
+        </div>
       </div>
-      <Modal open={removeOpen} onClose={() => { if (!removalPending.current) setRemoveOpen(false); }} label="批量移除">
+      <Modal open={removeOpen} onClose={() => { if (!removalPending.current) setRemoveOpen(false); }} label={tr("批量移除")}>
         <div className="p-5">
-          <h2 className="text-[18px] font-bold">{tab === "history" ? "删除所选观看历史" : "取消收藏所选内容"}</h2>
+          <h2 className="text-[18px] font-bold">{tab === "history" ? tr("删除所选观看历史") : tr("取消收藏所选内容")}</h2>
           <p className="mt-2 text-[14px] text-mut">
             {tab === "history"
-              ? `确认删除选中的 ${selectedIds.length} 条观看历史？收藏不会受影响。`
-              : `确认取消收藏选中的 ${selectedIds.length} 项内容？观看历史不会受影响。`}
-            {user ? "当前账号的云端数据与本机缓存都会更新。" : "此操作只会修改本机记录。"}
+              ? tr("确认删除选中的 {0} 条观看历史？收藏不会受影响。", selectedIds.length)
+              : tr("确认取消收藏选中的 {0} 项内容？观看历史不会受影响。", selectedIds.length)}
+            {user ? tr("当前账号的云端数据与本机缓存都会更新。") : tr("此操作只会修改本机记录。")}
           </p>
           {removeError && <p role="alert" className="mt-3 text-[13px] text-danger">{removeError}</p>}
           <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={removing} onClick={() => setRemoveOpen(false)} className="flex-1">取消</Button>
+            <Button variant="secondary" disabled={removing} onClick={() => setRemoveOpen(false)} className="flex-1">{tr("取消")}</Button>
             <Button variant="danger" disabled={removing || !selectedIds.length} aria-busy={removing} onClick={() => void confirmRemoveSelected()} className="flex-1 rounded-(--r-ctl) px-3">
-              {removing ? "正在移除…" : "确认移除"}
+              {removing ? tr("正在移除…") : tr("确认移除")}
             </Button>
           </div>
         </div>
       </Modal>
-      <Modal open={!!blockedPrompt} onClose={() => { if (!removingBlocked) setBlockedPrompt(null); }} label="内容已屏蔽">
+      <Modal open={!!blockedPrompt} onClose={() => { if (!removingBlocked) setBlockedPrompt(null); }} label={tr("内容已屏蔽")}>
         {blockedPrompt && (
           <div className="p-5">
-            <h2 className="text-[18px] font-bold">该内容命中屏蔽规则</h2>
-            <p className="mt-2 text-[14px] text-mut break-words">{blockedPrompt.reason}。你可以在内容偏好中调整屏蔽标签{blockedPrompt.removableFav ? "，或将此内容移出收藏" : ""}。</p>
+            <h2 className="text-[18px] font-bold">{tr("该内容命中屏蔽规则")}</h2>
+            <p className="mt-2 text-[14px] text-mut break-words">{tr("{0}。你可以在内容偏好中调整屏蔽标签{1}。", blockedPrompt.reason, blockedPrompt.removableFav ? tr("，或将此内容移出收藏") : "")}</p>
             <div className="mt-4 flex flex-wrap gap-2.5">
-              <Button variant="secondary" disabled={removingBlocked} onClick={() => setBlockedPrompt(null)} className="flex-1">关闭</Button>
+              <Button variant="secondary" disabled={removingBlocked} onClick={() => setBlockedPrompt(null)} className="flex-1">{tr("关闭")}</Button>
               {blockedPrompt.removableFav && (
                 <Button variant="danger" disabled={removingBlocked} onClick={() => {
                   setRemovingBlocked(true);
                   void setCollected(blockedPrompt.kind, blockedPrompt.id, false)
-                    .then(() => { if (mounted.current) { setBlockedPrompt(null); toast("已取消收藏", "info"); } })
-                    .catch(e => { if (mounted.current) toast(e instanceof Error ? e.message : "操作失败", "info"); })
+                    .then(() => { if (mounted.current) { setBlockedPrompt(null); toast(tr("已取消收藏"), "info"); } })
+                    .catch(e => { if (mounted.current) toast(e instanceof Error ? e.message : tr("操作失败"), "info"); })
                     .finally(() => { if (mounted.current) setRemovingBlocked(false); });
                 }} className="flex-1 rounded-(--r-ctl) px-3">
-                  {removingBlocked ? "处理中…" : "取消收藏"}
+                  {removingBlocked ? tr("处理中…") : tr("取消收藏")}
                 </Button>
               )}
               <Button variant="primary" disabled={removingBlocked} onClick={() => {
                 setBlockedPrompt(null);
                 push({ kind: "settings", section: "内容偏好" });
-              }} className="w-full rounded-(--r-ctl) min-h-11 px-4 font-semibold">
-                管理屏蔽标签
-              </Button>
+              }} className="w-full rounded-(--r-ctl) min-h-11 px-4 font-semibold">{tr("管理屏蔽标签")}</Button>
             </div>
           </div>
         )}
       </Modal>
-      <Modal open={logoutOpen} onClose={() => { if (!logoutPending.current) setLogoutOpen(false); }} label="退出登录">
+      <Modal open={logoutOpen} onClose={() => { if (!logoutPending.current) setLogoutOpen(false); }} label={tr("退出登录")}>
         <div className="p-5">
-          <h2 className="text-[18px] font-bold">退出登录</h2>
-          <p className="mt-2 text-[14px] text-mut">退出当前账户？账号数据和本机进度会保留，退出后显示游客的本机记录。</p>
+          <h2 className="text-[18px] font-bold">{tr("退出登录")}</h2>
+          <p className="mt-2 text-[14px] text-mut">{tr("退出当前账户？账号数据和本机进度会保留，退出后显示游客的本机记录。")}</p>
           {logoutError && <p role="alert" className="mt-3 text-[13px] text-danger">{logoutError}</p>}
           <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={logoutBusy} onClick={() => setLogoutOpen(false)} className="flex-1">取消</Button>
+            <Button variant="secondary" disabled={logoutBusy} onClick={() => setLogoutOpen(false)} className="flex-1">{tr("取消")}</Button>
             <Button variant="danger" disabled={logoutBusy} onClick={() => void confirmLogout()} className="flex-1 rounded-(--r-ctl) px-3">
-              {logoutBusy ? "正在退出…" : "确认退出"}
+              {logoutBusy ? tr("正在退出…") : tr("确认退出")}
             </Button>
           </div>
         </div>
       </Modal>
-      <Modal open={clearOpen} onClose={() => { if (!clearing.current) setClearOpen(false); }} label="清空观看历史">
-        <div className="p-5">
-          <h2 className="text-[18px] font-bold">清空观看历史</h2>
-          <p className="mt-2 text-[14px] text-mut">确认清空全部观看历史？{user ? "当前账号的云端观看历史与本机缓存都会被清除。" : "本机游客观看历史会被清除。"}此操作无法撤销，收藏不会受影响。</p>
-          {clearError && <p role="alert" className="mt-3 text-[13px] text-danger">{clearError}</p>}
-          <div className="mt-4 flex gap-3">
-            <Button variant="secondary" disabled={clearBusy} onClick={() => setClearOpen(false)} className="flex-1">取消</Button>
-            <Button variant="danger" disabled={clearBusy} aria-busy={clearBusy} onClick={() => void clearWatchHistory()} className="flex-1 rounded-(--r-ctl) px-3">
-              {clearBusy ? "正在清空…" : "确认清空"}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+      {isMobile && <TvQrSyncModal open={scanOpen} initialView="scan" onClose={() => setScanOpen(false)} />}
     </div>
   );
 }
 
 function FavoriteSyncState({ wide }: { wide: boolean }) {
   return <>
-    <div role="status" aria-live="polite" aria-label="正在同步收藏"
+    <div role="status" aria-live="polite" aria-label={tr("正在同步收藏")}
       className="mb-4 flex items-center justify-center gap-2.5 text-[13px] text-mut">
       <span aria-hidden="true" className="ios-loader spinner w-5 h-5" />
-      <span>正在同步收藏…</span>
+      <span>{tr("正在同步收藏…")}</span>
     </div>
     <div aria-hidden="true" className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
       {[0, 1, 2, 3].map(index => (

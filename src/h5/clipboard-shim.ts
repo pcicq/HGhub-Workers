@@ -1,4 +1,12 @@
 /** H5 渠道的剪贴板兼容层，优先走 Clipboard API，失败时退回 execCommand。 */
+export async function readText(): Promise<string> {
+  try {
+    return await navigator.clipboard.readText();
+  } catch {
+    return "";
+  }
+}
+
 export async function writeText(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);

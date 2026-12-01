@@ -4,8 +4,20 @@ import { isStrictSecurity, setStrictSecurity } from "./securityMode";
 
 export { isStrictSecurity, setStrictSecurity };
 
-/** 站点根地址：正文里的相对路径要补全 */
-const SITE = "https://huangguoai.com";
+/** 当前激活视频源的协议与域名（由线路/视频源同步注入，壳本体不硬编码任何站点域名） */
+let activeSiteOrigin = "";
+
+/** 同步当前生效线路的协议与域名，用于识别正文中的同源站内视频链接 */
+export function setSiteOrigin(base: string): void {
+  try {
+    const u = new URL(base.trim());
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      activeSiteOrigin = u.origin;
+      return;
+    }
+  } catch { /* ignore invalid base */ }
+  activeSiteOrigin = "";
+}
 
 function isInternalWebviewHost(host: string): boolean {
   const h = host.replace(/\.+$/, "").toLowerCase();
@@ -54,12 +66,19 @@ function abs(raw: string, strict = isStrictSecurity()): string {
   const s = (raw || "").trim();
   if (!s) return "";
   try {
-    const url = new URL(s, SITE);
+    const url = activeSiteOrigin ? new URL(s, activeSiteOrigin) : new URL(s);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return "";
     if (isInternalWebviewHost(url.hostname)) return "";
     if (strict && isPrivateOrLocalHost(url.hostname)) return "";
     return url.href;
   } catch { return ""; }
+}
+
+function normalizeInternalVideoUri(raw: string): string {
+  const m = /^hg:\/\/video\/(\d+)\/?$/i.exec((raw || "").trim());
+  if (!m) return "";
+  const id = Number(m[1]);
+  return Number.isSafeInteger(id) && id > 0 ? `hg://video/${id}` : "";
 }
 
 /** 把正文里的图片换成走本地协议（带 Referer / 解密能力） */
@@ -95,6 +114,13 @@ function proxyImages(html: string, strict = isStrictSecurity()): string {
   // 正文链接补全，避免点开指向本地
   doc.querySelectorAll("a[href]").forEach((a) => {
     const href = (a.getAttribute("href") || "").trim();
+    const internalVideo = normalizeInternalVideoUri(href);
+    if (internalVideo) {
+      a.setAttribute("href", internalVideo);
+      a.removeAttribute("target");
+      a.removeAttribute("rel");
+      return;
+    }
     const full = abs(href, strict);
     if (full) {
       a.setAttribute("href", full);
@@ -118,7 +144,7 @@ const STRICT_FINAL_ATTR = [
   "href", "src", "alt", "title", "colspan", "rowspan", "start", "target", "rel", "loading",
 ];
 // 保留 DOMPurify 的安全 URL/普通属性值规则，并允许本应用的 macOS 图片协议。
-const SAFE_FINAL_URI = /^(?:(?:https?|ftp|ftps|tel|mailto|callto|sms|cid|xmpp|matrix):|hg:\/\/localhost\/|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
+const SAFE_FINAL_URI = /^(?:(?:https?|ftp|ftps|tel|mailto|callto|sms|cid|xmpp|matrix):|hg:\/\/(?:localhost\/|video\/\d+\/?$)|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
 
 /** 正文只接受所需 HTML 排版，不允许 SVG/MathML、事件、样式和可执行 URL。 */
 export function sanitizeHtml(html: string): string {
@@ -157,6 +183,56 @@ export function sanitizeHtml(html: string): string {
   });
 }
 
+/** 识别正文内的同源视频链接（`hg://video/{id}` 或视频源配置的 `videoIdPathPattern`），外链与异常路径返回 `null` */
+export function parseInternalVideoId(
+  rawUrl: string,
+  extraOrigins: readonly string[] = [],
+  videoIdPathPattern?: string | null,
+): number | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const schemeMatch = /^hg:\/\/video\/(\d+)\/?$/i.exec(trimmed);
+  if (schemeMatch) {
+    const id = Number(schemeMatch[1]);
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  }
+  const pat = typeof videoIdPathPattern === "string" ? videoIdPathPattern.trim() : "";
+  if (!pat || pat.length > 128) return null;
+  let parsed: URL;
+  try {
+    parsed = activeSiteOrigin ? new URL(trimmed, activeSiteOrigin) : new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const allowedOrigins = new Set<string>(activeSiteOrigin ? [activeSiteOrigin] : []);
+  for (const candidate of extraOrigins) {
+    try {
+      const originUrl = new URL(candidate.trim());
+      if (originUrl.protocol === "http:" || originUrl.protocol === "https:") {
+        allowedOrigins.add(originUrl.origin);
+      }
+    } catch { /* ignore invalid extra origin */ }
+  }
+  if (!allowedOrigins.has(parsed.origin)) return null;
+  let re: RegExp;
+  try {
+    if (pat.includes("{id}")) {
+      const escaped = pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\{id\\\}/g, "(\\d+)");
+      re = new RegExp(`^${escaped.replace(/\/+$/, "")}/?$`);
+    } else {
+      re = new RegExp(pat);
+    }
+  } catch {
+    return null;
+  }
+  const match = re.exec(parsed.pathname);
+  const rawId = match?.[1];
+  if (!rawId || !/^\d+$/.test(rawId)) return null;
+  const id = Number(rawId);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 /** 拦截正文内链接点击，防止 WebView 原地跳转或弹出无守卫新窗口 */
 export function handleArticleClick(
   e: { target: EventTarget | null; preventDefault: () => void; stopPropagation: () => void },
@@ -166,6 +242,12 @@ export function handleArticleClick(
   if (!el) return;
   e.preventDefault();
   e.stopPropagation();
-  const href = abs(el.getAttribute("href") || "", isStrictSecurity());
+  const rawHref = (el.getAttribute("href") || "").trim();
+  const internalVideo = normalizeInternalVideoUri(rawHref);
+  if (internalVideo) {
+    if (onOpenUrl) onOpenUrl(internalVideo);
+    return;
+  }
+  const href = abs(rawHref, isStrictSecurity());
   if (href && onOpenUrl) onOpenUrl(href);
 }

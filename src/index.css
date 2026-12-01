@@ -35,6 +35,10 @@
   --color-on-danger: var(--p-on-danger);
 }
 
+:root.use-system-font {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+}
+
 @layer legacy {
 html, body, #root { height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
 body {
@@ -391,6 +395,20 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 .player-root .desktop-video-meta,
 .player-root .desktop-browse-inline,
 .player-root .desktop-context-header { transition: opacity .28s ease; }
+.player-root .desktop-controls { transition: right .3s cubic-bezier(.2,0,0,1), opacity .28s ease; }
+.mobile-idle-chrome, .mobile-clean-lock { transition: opacity .25s ease; }
+.ios-mobile-nav[data-home-nav-idle] { transition: opacity .25s ease; }
+.ios-mobile-nav[data-home-nav-idle="faded"] { opacity: var(--idle-controls-opacity); }
+.ios-mobile-nav[data-home-nav-idle="hidden"] { opacity: 0; visibility: hidden; }
+.player-root[data-idle-controls="faded"] :is(.desktop-controls:not(.is-hidden), .desktop-social, .desktop-video-meta, .desktop-context-header, .mobile-idle-chrome),
+.player-root[data-idle-controls="faded"]:not([data-clean="true"]) .mobile-clean-lock { opacity: var(--idle-controls-opacity); }
+.player-root[data-idle-controls="hidden"] .mobile-idle-chrome { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .ios-mobile-nav[data-home-nav-idle],
+  .player-root .mobile-idle-chrome, .player-root .mobile-clean-lock,
+  .player-root .desktop-controls, .player-root .desktop-social,
+  .player-root .desktop-video-meta, .player-root .desktop-context-header { transition: none !important; }
+}
 .player-root.is-idle .desktop-controls,
 .player-root.is-idle .desktop-social,
 .player-root.is-idle .desktop-video-meta,
@@ -482,18 +500,21 @@ input[type="range"].hg-range::-webkit-slider-thumb { -webkit-appearance: none; w
 html[data-desktop-fs="true"] .player-surface {
   border-radius: 0;
   clip-path: none;
+  transform: none;
+  will-change: auto;
+  isolation: auto;
   background: #000;
 }
 .player-surface:fullscreen video,
 .player-surface:-webkit-full-screen video,
-html[data-desktop-fs="true"] .player-surface video { border-radius: 0; }
+html[data-desktop-fs="true"] .player-surface video { border-radius: 0; transform: none; }
 .player-surface:fullscreen::after,
 .player-surface:-webkit-full-screen::after,
 html[data-desktop-fs="true"] .player-surface::after { display: none; }
 html[data-desktop-fs="true"] .win-titlebar,
 html[data-desktop-fs="true"] .win-sidebar,
 html[data-desktop-fs="true"] .win-resize { display: none; }
-html[data-desktop-fs="true"] .win-main { margin: 0; border-radius: 0; }
+html[data-desktop-fs="true"] .win-main { margin: 0; border-radius: 0; box-shadow: none; isolation: auto; }
 
 /* —— 移动端沉浸全屏：固定铺满视口，不受外层滚动容器影响 —— */
 .fs-immersive {
@@ -518,6 +539,9 @@ html[data-desktop-fs="true"] .win-main { margin: 0; border-radius: 0; }
   background: #000;
   overflow: hidden;
 }
+/* 90° 旋转舞台下 Chromium 按物理轴判定 overscroll-behavior：
+   横向容器的物理 X 轴对应视觉纵向滚动，须放开 overscroll-behavior-x 以把纵向滚动链传给外层 .scroll-y。 */
+.fs-landscape .scroll-x { overscroll-behavior-x: auto; overscroll-behavior-y: contain; }
 
 .desktop-dock-panel {
   position: absolute; top: 0; right: 0; bottom: 0; width: 0; z-index: 40;
@@ -528,7 +552,7 @@ html[data-desktop-fs="true"] .win-main { margin: 0; border-radius: 0; }
 .desktop-dock-panel.is-open { width: 372px; box-shadow: -14px 0 40px rgba(0,0,0,.35); }
 
 .desktop-dock-inner { width: 372px; height: 100%; display: flex; flex-direction: column; }
-/* —— 吃瓜图文正文 —— */
+/* —— 图文正文 —— */
 .article-body { font-size: 13px; line-height: 1.85; color: rgba(240,242,246,.84); word-break: break-word; }
 .article-body p { margin: 9px 0; }
 .article-body img { display: block; width: 100%; border-radius: 10px; margin: 10px 0; }
@@ -560,5 +584,92 @@ html.theme-light .article-body blockquote { background: rgba(43, 40, 36, .045); 
 /* 没有压暗层时的文字保读：近处硬阴影 + 远处柔光，亮画面也不糊 */
 .hg-ov-shadow-strong { text-shadow: 0 1px 3px rgba(0, 0, 0, .92), 0 2px 12px rgba(0, 0, 0, .78); }
 
+/* Mobile jump feedback remains on the side where the double tap landed. */
+.mobile-gesture-cue {
+  position:absolute; z-index:45; display:flex; align-items:center; justify-content:center; gap:5px;
+  padding:7px 10px; border-radius:999px; border:1px solid rgba(255,255,255,.2);
+  background:rgba(18,18,22,.9); color:white; font-size:13px; font-weight:650;
+  line-height:1.25; text-align:center; font-variant-numeric:tabular-nums;
+  top:45%; pointer-events:none; max-width:42%;
+}
+.mobile-gesture-cue svg { flex:none; }
+.mobile-gesture-cue[data-side="left"] { left:6%; }
+.mobile-gesture-cue[data-side="right"] { right:6%; }
+
+/* Keep the speed HUD in the visually upper part of the stage, clear of title and tools. */
+.mobile-speed-hud {
+  --speed-safe-top:var(--sat,0px);
+  --speed-safe-left:var(--sal,0px);
+  --speed-safe-right:var(--sar,0px);
+  position:absolute; z-index:45;
+  top:calc(54px + var(--speed-safe-top));
+  left:calc(12px + var(--speed-safe-left)); right:calc(12px + var(--speed-safe-right));
+  display:flex; justify-content:center; pointer-events:none;
+}
+/* A clockwise CSS rotation maps physical right/top/bottom to visual top/left/right. */
+.fs-landscape .mobile-speed-hud {
+  --speed-safe-top:var(--sar,0px);
+  --speed-safe-left:var(--sat,0px);
+  --speed-safe-right:var(--sab,0px);
+}
+.mobile-speed-pill,
+.mobile-speed-lock-active.ios-button {
+  display:inline-flex; align-items:center; justify-content:center; gap:4px;
+  min-height:34px; max-width:100%; padding:5px 10px; border-radius:999px;
+  border:1px solid rgba(255,255,255,.24); background:rgba(10,12,16,.38);
+  color:#fff; font-size:13px; font-weight:650; line-height:1.25; white-space:nowrap;
+  text-shadow:0 1px 2px #000,0 0 4px rgba(0,0,0,.75);
+}
+.mobile-speed-pill svg { flex:none; filter:drop-shadow(0 1px 2px rgba(0,0,0,.78)); }
+.mobile-speed-pill[data-armed="true"] { border-color:rgba(255,255,255,.55); }
+.mobile-speed-pick { font-variant-numeric:tabular-nums; }
+.mobile-speed-lock-caption { display:inline-flex; align-items:center; gap:4px; margin-left:4px; }
+.mobile-speed-lock-active.ios-button { min-width:58px; min-height:44px; pointer-events:auto; }
+
+/* OLED burn-in protection: static chrome pixel shift and an idle scrim. */
+html[data-oled-guard="on"] .ios-mobile-nav .hg-glass,
+html[data-oled-guard="on"] .mobile-video-action-rail,
+html[data-oled-guard="on"] .desktop-social,
+html[data-oled-guard="on"] .win-sidebar {
+  translate: var(--oled-shift-x, 0px) var(--oled-shift-y, 0px);
+  transition: translate 1.2s ease, opacity .45s ease;
+}
+.oled-dim-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(0, 0, 0, .92);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  animation: oled-curtain-in .6s ease both;
+}
+.oled-dim-hint {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, .36);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: .04em;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: left 1.4s ease, top 1.4s ease;
+}
+.oled-dim-hint > small {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, .24);
+}
+@keyframes oled-curtain-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oled-dim-curtain,
+  .oled-dim-hint { animation: none; transition: none; }
+}
 
 }

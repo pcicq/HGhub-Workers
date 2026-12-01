@@ -16,6 +16,7 @@ export type VideoCard = {
   comment_count: number;
   is_finished: boolean;
   is_original: number;
+  is_hot?: number | boolean;
   created_at?: string;
   last_ep_at?: number;
   new_at?: number;
@@ -39,6 +40,7 @@ export type Detail = {
   total_episodes: number;
   episodes: Episode[];
   counts: { collect: number; comment: number; hot: number; like: number };
+  comment_count?: number | string;
   author: Author & { is_following?: boolean; following?: number; like_count?: number };
   interaction?: { collected: boolean; liked: boolean; liked_ep?: number };
   video_url?: string;
@@ -48,6 +50,9 @@ export type Detail = {
   video_type?: number;
   duration?: number;
   created_at?: string;
+  updated_at?: string;
+  last_ep_at?: number;
+  tracking_episodes?: Record<string, { video_id?: string | number }>;
 };
 
 export type PlayInfo = {
@@ -115,8 +120,12 @@ export type Post = {
   video_id?: number;
   author?: { id: number; name: string; avatar?: string; is_following?: boolean };
   counts?: { like: number; comment: number; collect: number; share?: number; hot?: number };
-  created_at?: string;
-  publish_time?: string;
+  comment_count?: number | string;
+  created_at?: string | number;
+  publish_time?: string | number;
+  published_at?: string | number;
+  updated_at?: string | number;
+  time?: string | number;
 };
 
 export type TopicCard = {
@@ -144,6 +153,7 @@ export type TagItem = {
   is_hot?: boolean;
   sort?: number;
   trend?: number;
+  video_count?: number;
 };
 
 export type TagGroup = {
@@ -154,7 +164,10 @@ export type TagGroup = {
   tags: TagItem[];
 };
 
-/** 官网搜索页的影片热搜榜；plays 保留上游的播放量单位。 */
+/** 首页展示的热门标签列表；按视频源返回顺序展示。 */
+export type HotTagItem = { name: string; slug: string };
+
+/** 搜索页热门影片榜；plays 保留视频源返回的展示文本。 */
 export type HotSearchVideo = { video_id: number; title: string; plays: string };
 
 export type PostCategory = { id: number; name: string; route: string; intro?: string; sort?: number };
@@ -170,6 +183,8 @@ export type UserProfile = {
   user_type?: string;
   counts?: Record<string, number>;
 };
+
+export type UserDirectory = { items: UserProfile[]; pagination?: Pagination; supported?: boolean };
 
 export type User = {
   id: number;

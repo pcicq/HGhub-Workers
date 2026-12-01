@@ -3,16 +3,20 @@ import { Button, SegmentedControl } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { fmtTime } from "../../shared/api/api";
 import type { Episode, Post, VideoCard } from "../../shared/api/types";
-import type { PageInput, Toast } from "../../shared/model/store";
+import { useStore, type PageInput, type Toast } from "../../shared/model/store";
 import { Sheet } from "../../shared/ui/ui";
 import { PlaybackProgress, PlaybackTime, PlayerControls, type PlaybackClock, type VideoHandle } from "../playback";
 import type { FeedMeta } from "./useFeedActions";
 import type { FeedPanel } from "./useFeedViewport";
 import { PlaybackSettingsPanel } from "./PlaybackSettingsPanel";
 import { PanelSwipeArea } from "./PanelSwipeArea";
+import type { MobileGestureCue } from "./mobileHold";
+import MobileGestureFeedback from "./MobileGestureFeedback";
 import {
-  IBoltF, IClose, ICompress, IPauseF, IPlayF, ISearch,
+  IBack, IBoltF, IClose, ICompress, IList, IPauseF, IPlayF, ISearch,
 } from "../../shared/ui/icons";
+import { tr } from "../../shared/i18n";
+import { hasPlaybackCapability } from "../../shared/lib/demoSource";
 
 const VideoDetailsPanel = lazy(() => import("./VideoDetailsPanel"));
 const EpisodesPanel = lazy(() => import("./Panels").then(m => ({ default: m.EpisodesPanel })));
@@ -25,7 +29,6 @@ function PanelFallback() {
 
 type Props = {
   videoRef: RefObject<VideoHandle | null>;
-  speedLockTargetRef: RefObject<HTMLButtonElement | null>;
   barRef: MutableRefObject<HTMLDivElement | null>;
   playbackClock: PlaybackClock;
   isDesktop: boolean;
@@ -44,11 +47,9 @@ type Props = {
   rate: number;
   setRate: Dispatch<SetStateAction<number>>;
   effRate: number;
-  holdSpeed: number;
-  holdSlow: boolean;
-  speedLock: number;
-  setSpeedLock: Dispatch<SetStateAction<number>>;
-  lockArmed: boolean;
+  gestureCue: MobileGestureCue | null;
+  lockedRate: number;
+  onUnlockSpeed: () => void;
   muted: boolean;
   setMuted: Dispatch<SetStateAction<boolean>>;
   volume: number;
@@ -62,8 +63,6 @@ type Props = {
   playKey: string;
   curId: number;
   curEp: number;
-  index: number;
-  effectiveLength: number;
   kind: "video" | "post";
   meta: FeedMeta;
   likeCount: number;
@@ -82,7 +81,8 @@ type Props = {
   onBarMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onBarUp: (e: ReactPointerEvent<HTMLDivElement>, cancelled?: boolean) => void;
   pickEp: (ep: number) => void;
-  go: (delta: number) => void;
+  desktopNext: { disabled: boolean; title: string };
+  onNext: () => void;
   togglePip: () => Promise<void>;
   lockControls: () => void;
   toggleFull: () => void;
@@ -92,39 +92,51 @@ type Props = {
   openTagMenu: (selected?: string[]) => void;
   closePanels: () => void;
   pushPage: (page: PageInput) => void;
-  toast: (msg: string, icon?: Toast["icon"]) => void;
+  toast: (msg: string, icon?: Toast["icon"], tag?: string) => void;
 };
 
 export function FeedPlayerShellChrome({
-  videoRef, speedLockTargetRef, barRef, playbackClock,
+  videoRef, barRef, playbackClock,
   isDesktop, active, fs, idle, rotated, vpLandscape, theater, setTheater, fullscreen, controlsLocked,
-  paused, duration, rate, setRate, effRate, holdSpeed, holdSlow, speedLock, setSpeedLock, lockArmed,
+  paused, duration, rate, setRate, effRate, gestureCue, lockedRate, onUnlockSpeed,
   muted, setMuted, volume, setVolume, swipeEp, setSwipeEp, preferHevc, setPreferHevc, portraitFit, setPortraitFit,
-  playKey, curId, curEp, index, effectiveLength, kind, meta, likeCount, collectCount, episodes, related,
+  playKey, curId, curEp, kind, meta, likeCount, collectCount, episodes, related,
   follows, followPending, post, articleHtml, panel, setPanel,
   scrub, barPct, onBarDown, onBarMove, onBarUp,
-  pickEp, go, togglePip, lockControls, toggleFull, exitFs,
+  pickEp, desktopNext, onNext, togglePip, lockControls, toggleFull, exitFs,
   onFollow, openTag, openTagMenu, closePanels, pushPage, toast,
 }: Omit<Props, "clean">) {
+  const { capabilities } = useStore();
+  const playbackDisabled = kind === "video" && !hasPlaybackCapability(capabilities);
   const liveMeta = { ...meta, like: likeCount, collect: collectCount };
   const landscapeStage = rotated || vpLandscape;
   const edgePad = landscapeStage ? 24 : 16;
   const fsSafeLeft = rotated ? `calc(var(--sat, 0px) + ${edgePad}px)` : `calc(var(--sal, 0px) + ${edgePad}px)`;
   const fsSafeRight = rotated ? `calc(var(--sab, 0px) + ${edgePad}px)` : `calc(var(--sar, 0px) + ${edgePad}px)`;
+  const fsBottomBase = rotated
+    ? "12px"
+    : vpLandscape
+      ? "max(10px, var(--native-sab, env(safe-area-inset-bottom, 0px)))"
+      : "calc(var(--sab, 0px) + 12px)";
+  const fsTopBase = rotated
+    ? "10px"
+    : vpLandscape
+      ? "max(8px, var(--native-sat, env(safe-area-inset-top, 0px)))"
+      : "calc(var(--sat, 0px) + 6px)";
   const activePct = barPct ?? (scrub ? scrub.pct / 100 : null);
   const scrubbing = activePct !== null;
   const detailBody = (onClose?: () => void) => (
     <VideoDetailsPanel meta={liveMeta} videoId={curId} episodeCount={episodes.length}
-      related={related} following={follows.includes(meta.authorId)} followPending={followPending}
+      related={capabilities.detail.related ? related : []} following={follows.includes(meta.authorId)} followPending={followPending}
       onFollow={() => void onFollow()} onTag={openTag} onBlockTag={tag => openTagMenu([tag])} onClose={onClose}
-      onAuthor={() => { if (meta.authorId > 0) { closePanels(); pushPage({ kind: "user", id: meta.authorId, name: meta.author }); } }}
-      onRelated={(video, visible) => { closePanels(); pushPage({ kind: "feed", videoIds: visible.map(item => item.id), index: visible.findIndex(item => item.id === video.id), title: "相关推荐" }); }} />
+      onAuthor={() => { if (capabilities.catalog.authors && meta.authorId > 0) { closePanels(); pushPage({ kind: "user", id: meta.authorId, name: meta.author }); } }}
+      onRelated={(video, visible) => { closePanels(); pushPage({ kind: "feed", videoIds: visible.map(item => item.id), index: visible.findIndex(item => item.id === video.id), title: tr("相关推荐") }); }} />
   );
 
   return (
     <>
       {/* 桌面控制条 */}
-      {isDesktop && (
+      {isDesktop && !playbackDisabled && (
         <PlayerControls
           paused={paused} duration={duration} rate={rate}
           clock={playbackClock}
@@ -133,10 +145,10 @@ export function FeedPlayerShellChrome({
           seekEnabled={active && !controlsLocked}
           seekKey={playKey}
           dockInset={panel ? 372 : 0}
-          nextDisabled={!episodes.some((e) => e.ep_num === curEp + 1) && index >= effectiveLength - 1}
-          nextTitle={episodes.some((e) => e.ep_num === curEp + 1) ? (swipeEp ? "下一集 ↓" : "下一集") : "下一部 ↓"}
+          nextDisabled={desktopNext.disabled}
+          nextTitle={desktopNext.title}
           swipeEp={swipeEp}
-          onToggleSwipe={() => { setSwipeEp(!swipeEp); toast(swipeEp ? "上下划切集已关闭" : "上下划切集已开启"); }}
+          onToggleSwipe={() => { const next = !swipeEp; setSwipeEp(next); toast(next ? tr("上下划切集已开启") : tr("上下划切集已关闭"), "info", "playback-hint"); }}
           onToggle={() => videoRef.current?.toggle()}
           onSeek={(t, source) => { videoRef.current?.seek(t, source); playbackClock.publish(t); }}
           onSeekInteraction={(phase, input, target, pointerTarget) => videoRef.current?.trace(`seek.input.${phase}`, { input, target, pointer_target: pointerTarget })}
@@ -147,40 +159,46 @@ export function FeedPlayerShellChrome({
           onLock={lockControls}
           onTheater={() => setTheater((v) => !v)}
           onFullscreen={toggleFull}
-          onNext={() => {
-            const nx = episodes.find((e) => e.ep_num === curEp + 1);
-            if (nx) pickEp(nx.ep_num);
-            else go(1);
-          }}
+          onNext={onNext}
         />
       )}
 
-      {/* 移动端：倍速状态胶囊，也是长按锁定的真实命中目标（isOverSpeedLock）。 */}
-      {!isDesktop && (holdSpeed || holdSlow || speedLock || rate !== 1) && (holdSpeed || holdSlow || !fs || !idle) && (
-        <Button
-          ref={speedLockTargetRef}
-          onClick={() => {
-            if (speedLock) { setSpeedLock(0); toast("已解除倍速锁定", "info"); }
-            else if (rate !== 1 && !holdSpeed) setRate(1);
-          }}
-          className="absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3.5 h-8 rounded-full text-[13px] font-semibold whitespace-nowrap pressable"
-          style={{ top: rotated ? 14 : "calc(var(--sat, 0px) + 54px)", background: "rgba(0,0,0,.36)", color: lockArmed || speedLock ? "rgba(255,255,255,.96)" : "rgba(255,255,255,.88)" }}>
-          <IBoltF size={13} />
-          {/* 两态文案等宽（6 字），避免命中矩形在手指停留时伸缩造成 armed 抖动 */}
-          {effRate}x {holdSpeed ? (lockArmed ? "松手即可锁定" : "移入此处锁定") : speedLock ? "已锁定 · 点按解除" : holdSlow ? "减速中 · 松开恢复" : "倍速"}
-        </Button>
+      {!isDesktop && active && !controlsLocked &&
+        <MobileGestureFeedback cue={gestureCue} lockedRate={lockedRate} onUnlock={onUnlockSpeed} />}
+
+      {/* 移动端全屏顶部/底部柔光渐变底衬（无 backdrop-filter，保证亮画面控件清晰且不闪烁） */}
+      {!isDesktop && fs && !idle && (
+        <>
+          <div className="mobile-idle-chrome mobile-fs-top-scrim" aria-hidden="true" />
+          <div className="mobile-idle-chrome mobile-fs-header"
+            style={{
+              top: fsTopBase,
+              paddingLeft: fsSafeLeft,
+              paddingRight: rotated ? "calc(var(--sab, 0px) + 72px)" : "calc(var(--sar, 0px) + 72px)",
+            }}>
+            <Button onClick={exitFs} aria-label={tr("返回")}
+              className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
+              <IBack size={19} />
+            </Button>
+            <span className="mobile-fs-title">{meta.title}</span>
+            {kind === "video" && episodes.length > 0 && (
+              <span className="mobile-fs-ep-pill">{tr("第 {0}/{1} 集", curEp, episodes.length)}</span>
+            )}
+          </div>
+          <div className="mobile-idle-chrome mobile-fs-bottom-scrim" aria-hidden="true" />
+        </>
       )}
 
-      {/* 移动端全屏进度条（横竖屏统一在底部突出显示，闲置隐藏时横拖画面自动唤起底部条） */}
+      {/* 移动端全屏进度条（位于控制行上方，无重叠，闲置横拖画面可自动唤起） */}
       {!isDesktop && fs && (!idle || scrubbing) && (
         <div
-          className="absolute inset-x-0 z-30 px-4"
+          className={`absolute inset-x-0 z-30 ${scrubbing ? "" : "mobile-idle-chrome"}`}
           style={{
-            bottom: rotated ? (idle ? 16 : 46) : `calc(var(--sab, 0px) + ${idle ? 16 : 46}px)`,
+            bottom: idle ? fsBottomBase : `calc(${fsBottomBase} + 50px)`,
             paddingLeft: fsSafeLeft,
             paddingRight: fsSafeRight,
             height: 36,
-            transition: "bottom .2s cubic-bezier(.2,0,0,1)",
+            transition: "bottom .2s cubic-bezier(.2,0,0,1), opacity .25s ease",
           }}>
           <div ref={barRef} data-seek-bar data-scrubbing={scrubbing || undefined} className="relative h-full" style={{ touchAction: "none" }}
             onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={(e) => onBarUp(e, false)} onPointerCancel={(e) => onBarUp(e, true)}>
@@ -220,32 +238,40 @@ export function FeedPlayerShellChrome({
       {/* 移动端：沉浸全屏（安卓 WebView 不支持 Fullscreen API，改用应用内沉浸层） */}
       {!isDesktop && fs && !idle && (
         <>
-          <div className="mobile-fs-controls absolute inset-x-0 z-40 flex items-center px-4"
+          <div className="mobile-idle-chrome mobile-fs-controls absolute inset-x-0 z-40 flex items-center"
             style={{
-              bottom: rotated ? 10 : "calc(var(--sab, 0px) + 10px)",
+              bottom: fsBottomBase,
               paddingLeft: fsSafeLeft,
               paddingRight: fsSafeRight,
             }}>
-            <Button onClick={() => videoRef.current?.toggle()} aria-label={paused ? "播放" : "暂停"}
-              className="hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
+            <Button onClick={() => videoRef.current?.toggle()} aria-label={paused ? tr("播放") : tr("暂停")}
+              className="mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
               {paused ? <IPlayF size={18} /> : <IPauseF size={17} />}
             </Button>
             <PlaybackTime clock={playbackClock} duration={duration} padMinutes className="mobile-fs-time shrink-0 text-[12px] font-semibold hg-ink-2 tabular-nums" />
-            <Button
-              aria-label={speedLock ? "解除倍速锁定" : `切换倍速，当前 ${effRate} 倍`}
-              onClick={() => {
-                if (speedLock) { setSpeedLock(0); return; }
-                const seq = [1, 1.25, 1.5, 2];
-                const i = seq.indexOf(rate);
-                setRate(seq[(i + 1) % seq.length]);
-              }}
-              className={`ml-auto shrink-0 flex items-center gap-1 px-2.5 h-8 rounded-full text-[13px] font-bold pressable ${effRate !== 1 ? "bg-white text-[#191919]" : "hg-chip hg-ink-2"}`}>
-              <IBoltF size={12} />{effRate}x
-            </Button>
-            <Button onClick={exitFs} aria-label="退出全屏"
-              className="mobile-fs-exit hg-chip shrink-0 w-8 h-8 rounded-full flex items-center justify-center pressable">
-              <ICompress size={16} />
-            </Button>
+            <div className="ml-auto flex items-center gap-2 shrink-0">
+              {kind === "video" && capabilities.detail.episodes && episodes.length > 1 && (
+                <Button onClick={() => setPanel("episodes")} aria-label={tr("选集")}
+                  className="mobile-fs-pill hg-chip shrink-0 flex items-center gap-1 px-3 h-9 rounded-full text-[12.5px] font-semibold hg-ink-2 pressable">
+                  <IList size={15} /><span>{tr("选集")}</span>
+                </Button>
+              )}
+              <Button
+                aria-label={tr("切换倍速，当前 {0} 倍", effRate)}
+                onClick={() => {
+                  onUnlockSpeed();
+                  const seq = [1, 1.25, 1.5, 2];
+                  const i = seq.indexOf(rate);
+                  setRate(seq[(i + 1) % seq.length]);
+                }}
+                className={`mobile-fs-pill shrink-0 flex items-center gap-1 px-3 h-9 rounded-full text-[13px] font-bold pressable ${effRate !== 1 ? "bg-white text-[#191919]" : "hg-chip hg-ink-2"}`}>
+                <IBoltF size={12} />{effRate}x
+              </Button>
+              <Button onClick={exitFs} aria-label={tr("退出全屏")}
+                className="mobile-fs-exit mobile-fs-btn hg-chip shrink-0 w-9 h-9 rounded-full flex items-center justify-center pressable">
+                <ICompress size={17} />
+              </Button>
+            </div>
           </div>
         </>
       )}
@@ -255,9 +281,9 @@ export function FeedPlayerShellChrome({
         <div className={`desktop-dock-panel ${panel ? "is-open" : ""}`}>
           <div className="desktop-dock-inner">
             <Suspense fallback={<PanelFallback />}>
-              {panel === "detail" ? detailBody(() => setPanel(null)) : panel === "episodes" ? (
+              {panel === "detail" ? detailBody(() => setPanel(null)) : panel === "episodes" && capabilities.detail.episodes ? (
                 <EpisodesPanel videoId={curId} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
-              ) : panel === "comments" ? (
+              ) : panel === "comments" && capabilities.detail.comments ? (
                 <CommentsPanel videoId={curId} ep={curEp} total={meta.comment} kind={kind} onClose={() => setPanel(null)} />
               ) : null}
             </Suspense>
@@ -265,18 +291,18 @@ export function FeedPlayerShellChrome({
         </div>
       ) : (
         <>
-          <Sheet open={active && panel === "more"} label="播放设置" z="playback-settings-overlay" onClose={() => setPanel(null)}>
+          <Sheet open={active && panel === "more"} label={tr("播放设置")} z={`playback-settings-overlay feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
             <PlaybackSettingsPanel
-              rate={rate} onRate={(value) => { setRate(value); videoRef.current?.rate(value); }}
+              rate={rate} onRate={(value) => { onUnlockSpeed(); setRate(value); videoRef.current?.rate(value); }}
               preferHevc={preferHevc} onPreferHevc={setPreferHevc}
               portraitFit={portraitFit} onPortraitFit={setPortraitFit}
               onClose={() => setPanel(null)} />
           </Sheet>
 
-          {/* 评论：移动端底部弹层（右侧操作栏「评论」入口） */}
-          <Sheet open={active && panel === "comments"} onClose={() => setPanel(null)}>
+          {/* 评论：移动端底部弹层（横屏全屏切右侧抽屉） */}
+          <Sheet open={active && panel === "comments" && capabilities.detail.comments} z={`feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
             <div className="feed-comments-sheet">
-              {panel === "comments" && (
+              {panel === "comments" && capabilities.detail.comments && (
                 <Suspense fallback={<PanelFallback />}>
                   <CommentsPanel videoId={curId} ep={curEp} total={meta.comment} kind={kind} onClose={() => setPanel(null)} />
                 </Suspense>
@@ -284,8 +310,8 @@ export function FeedPlayerShellChrome({
             </div>
           </Sheet>
 
-          {/* 吃瓜图文正文 */}
-          <Sheet open={active && panel === "article"} onClose={() => setPanel(null)}>
+          {/* 图文正文 */}
+          <Sheet open={active && panel === "article"} z={`feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} onClose={() => setPanel(null)}>
             <div className="feed-article-sheet">
               {panel === "article" && (
                 <Suspense fallback={<PanelFallback />}>
@@ -295,29 +321,37 @@ export function FeedPlayerShellChrome({
             </div>
           </Sheet>
 
-          <Sheet open={active && (panel === "detail" || panel === "episodes")} label={panel === "detail" ? "视频详情" : "选集"} onClose={() => setPanel(null)}>
+          <Sheet open={active && (panel === "detail" || (panel === "episodes" && capabilities.detail.episodes))} z={`feed-panel-overlay${landscapeStage ? " is-landscape-drawer" : ""}`} label={panel === "detail" ? tr("视频详情") : tr("选集")} onClose={() => setPanel(null)}>
             <div className="video-details-sheet">
               {/* 双栏抽屉：详情 / 选集 */}
               <div className="shrink-0 flex items-center gap-2 px-4 pb-2">
-                <SegmentedControl className="flex-1" aria-label="剧集面板" activeIndex={panel === "detail" ? 0 : 1}>
-                  {([["detail", "详情"], ["episodes", "选集"]] as const).map(([k, l]) => (
-                    <Button aria-pressed={panel === k} key={k} onClick={() => setPanel(k)}>{l}</Button>
-                  ))}
-                </SegmentedControl>
-                <Button onClick={() => setPanel(null)} aria-label="关闭"
+                {capabilities.detail.episodes ? (
+                  <SegmentedControl className="flex-1" aria-label={tr("剧集面板")} activeIndex={panel === "detail" ? 0 : 1}>
+                    {([["detail", tr("详情")], ["episodes", tr("选集")]] as const).map(([k, l]) => (
+                      <Button aria-pressed={panel === k} key={k} onClick={() => setPanel(k)}>{l}</Button>
+                    ))}
+                  </SegmentedControl>
+                ) : (
+                  <span className="flex-1 text-[15px] font-bold text-on">{tr("视频详情")}</span>
+                )}
+                <Button onClick={() => setPanel(null)} aria-label={tr("关闭")}
                   className="ios-icon-button">
-                  <IClose size={14} />
+                  <IClose size={15} />
                 </Button>
               </div>
 
-              {panel === "detail" || panel === "episodes" ? (
-                <PanelSwipeArea panel={panel} onChange={setPanel}>
-                  <Suspense fallback={<PanelFallback />}>
-                    {panel === "episodes" ? (
-                      <EpisodesPanel bare videoId={curId} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
-                    ) : detailBody()}
-                  </Suspense>
-                </PanelSwipeArea>
+              {panel === "detail" || (panel === "episodes" && capabilities.detail.episodes) ? (
+                capabilities.detail.episodes ? (
+                  <PanelSwipeArea panel={panel} onChange={setPanel} rotated={rotated} allowPullDownClose={!landscapeStage}>
+                    <Suspense fallback={<PanelFallback />}>
+                      {panel === "episodes" ? (
+                        <EpisodesPanel bare videoId={curId} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
+                      ) : detailBody()}
+                    </Suspense>
+                  </PanelSwipeArea>
+                ) : (
+                  <Suspense fallback={<PanelFallback />}>{detailBody()}</Suspense>
+                )
               ) : null}
             </div>
           </Sheet>
@@ -343,15 +377,15 @@ export function FeedMobileTopTools({
 }) {
   if (isDesktop || controlsLocked || !active || (fs && idle) || (!fs && clean)) return null;
   return (
-    <div className="feed-mobile-top-tools absolute z-40 flex items-center gap-2"
+    <div className="mobile-idle-chrome feed-mobile-top-tools absolute z-40 flex items-center gap-2"
       style={{
         top: rotated ? 12 : "calc(var(--sat, 0px) + 6px)",
         right: rotated ? "calc(var(--sab, 0px) + 12px)" : "calc(var(--sar, 0px) + 12px)",
       }}>
-      {onSearch && !fs && <Button type="button" aria-label={searchLabel ?? "搜索"} onClick={onSearch} className="feed-context-search pressable">
-        <ISearch size={14} /><span>{searchLabel ?? "搜索"}</span>
+      {onSearch && !fs && <Button type="button" aria-label={searchLabel ?? tr("搜索")} onClick={onSearch} className="feed-context-search pressable">
+        <ISearch size={14} /><span>{searchLabel ?? tr("搜索")}</span>
       </Button>}
-      {currentQuality && <span className="feed-current-quality" aria-label={`当前清晰度：${currentQuality === "HD" ? "高清" : "标清"}`}>{currentQuality}</span>}
+      {currentQuality && <span className="feed-current-quality" aria-label={tr("当前清晰度：{0}", currentQuality === "HD" ? tr("高清") : tr("标清"))}>{currentQuality}</span>}
     </div>
   );
 }

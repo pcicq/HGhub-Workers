@@ -30,6 +30,13 @@ export const LOCAL_COMMANDS: Record<string, (args: Record<string, unknown>) => u
   // 上游新增的原生媒体/电视迁移命令，H5 不涉及本地文件与 TV 数据。
   "media_http_origin": () => null,
   "tv_migration_complete": () => null,
+  // 上游新增的日志导出/返回键拦截命令：H5 无原生落地能力，返回空形状避免前端解构报错
+  "playback_log_export_full": () => ({ filename: "", path: null, content: "", bytes: 0, lineCount: 0, truncated: false, nativeOpened: false }),
+  "playback_log_reveal_export": () => false,
+  "set_back_intercept": () => null,
+  // 源插件增强能力：H5 无对应实现，返回空结果避免功能入口报错
+  "api_hot_tags": () => ({ items: [] }),
+  "api_popular_authors": () => ({ items: [], supported: false }),
 };
 
 /* ── 能力探针 ─────────────────────────────────────────────

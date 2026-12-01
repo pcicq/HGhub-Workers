@@ -400,6 +400,9 @@ const COMMANDS: Record<string, Handler> = {
   "api_topics": (_a, c) => c.get("/api/topics?size=100"),
   "api_topic": (a, c) => c.get(`/api/topics/${qs(s(a, "slug"))}`),
   "api_tags": (_a, c) => c.get("/api/tags"),
+  /* 源插件增强能力：H5 无对应 HTTP 路由，按上游 Rust 的未实现分支返回空 */
+  "api_hot_tags": () => ({ items: [] }),
+  "api_popular_authors": () => ({ items: [], supported: false }),
   "api_tag_videos": (a, c) => c.get(`/api/videos/tag/${qs(s(a, "tag"))}?page=${n(a, "page", 1)}&size=${n(a, "size", 20)}`),
   "api_category": (a, c) => c.get(`/api/videos/category/${qs(s(a, "cate"))}?page=${n(a, "page", 1)}&size=${n(a, "size", 20)}${sortPart(a)}`),
   "api_rank": (a, c) => {
@@ -547,6 +550,10 @@ const COMMANDS: Record<string, Handler> = {
   "playback_log_set": () => ({ enabled: false, path: null, error: null }),
   "playback_log_write": () => null,
   "playback_log_read": () => "",
+  /* 原生日志导出/返回键拦截：H5 无文件系统与原生返回栈，返回空形状避免前端解构报错 */
+  "playback_log_export_full": () => ({ filename: "", path: null, content: "", bytes: 0, lineCount: 0, truncated: false, nativeOpened: false }),
+  "playback_log_reveal_export": () => false,
+  "set_back_intercept": () => null,
 };
 /* __RPC_COMMANDS_END__ */
 

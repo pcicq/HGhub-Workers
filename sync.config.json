@@ -17,7 +17,6 @@
     "app/startup/LaunchAnimation.tsx",
     "features/settings/LinePicker.tsx",
     "features/settings/Settings.tsx",
-    "shared/api/api.ts",
     "shared/ui/UsageAgreement.tsx"
   ],
   "_notes": [

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Button } from "./controls";
 import { registerOverlayBack } from "../../lib/back";
 import { getFullscreenElement } from "../../lib/fullscreen";
+import { tr } from "../../i18n";
 
 type Layer = { token: symbol; ancestors: symbol[]; element: HTMLElement; panel: HTMLElement; previous: HTMLElement | null; lastFocus: HTMLElement | null };
 const LayerContext = createContext<symbol[]>([]);
@@ -59,6 +60,16 @@ function syncBackground() {
   }
 }
 
+function activeLandscapeHost(): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>(".player-root.fs-landscape")) {
+    if (el.inert || el.getAttribute("aria-hidden") === "true") continue;
+    if (!el.getClientRects().length) continue;
+    if (el.closest("[hidden], .hidden, [inert]")) continue;
+    return el;
+  }
+  return null;
+}
+
 function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNativeKeyboard }: {
   open: boolean; onClose: () => void; children: ReactNode;
   kind: "modal" | "sheet" | "guide"; width?: number; label: string; z?: string; avoidNativeKeyboard?: boolean;
@@ -72,7 +83,7 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
   const descendants = useMemo(() => [...ancestors, token], [ancestors, token]);
   const close = useRef(onClose);
   close.current = onClose;
-  const host = getFullscreenElement() ?? document.getElementById("root") ?? document.body;
+  const host = getFullscreenElement() ?? activeLandscapeHost() ?? document.getElementById("root") ?? document.body;
   useEffect(() => {
     if (open) { setMounted(true); return; }
     const timeout = setTimeout(() => setMounted(false), motion ? 180 : 0);
@@ -169,7 +180,7 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
         }}
         data-avoid-native-keyboard={avoidNativeKeyboard || undefined}
         aria-hidden={!open || undefined} inert={!open ? true : undefined}>
-        {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label="关闭对话框" onClick={onClose} tabIndex={-1} />}
+        {kind !== "guide" && <Button className="ios-overlay-backdrop" aria-label={tr("关闭对话框")} onClick={onClose} tabIndex={-1} />}
         <div role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} className="ios-dialog" onKeyDown={event => event.stopPropagation()}
           style={{ "--ios-dialog-width": `${width ?? 440}px` } as CSSProperties}>
           {kind === "sheet" && <div className="ios-sheet-grip" aria-hidden="true" />}
@@ -181,10 +192,10 @@ function DialogFrame({ open, onClose, children, kind, width, label, z, avoidNati
 }
 
 export function Modal(props: { open: boolean; onClose: () => void; children: ReactNode; width?: number; label?: string }) {
-  return <DialogFrame {...props} kind="modal" label={props.label ?? "对话框"} />;
+  return <DialogFrame {...props} kind="modal" label={props.label ?? tr("对话框")} />;
 }
 export function Sheet(props: { open: boolean; onClose: () => void; children: ReactNode; z?: string; label?: string; avoidNativeKeyboard?: boolean }) {
-  return <DialogFrame {...props} kind="sheet" label={props.label ?? "详情面板"} />;
+  return <DialogFrame {...props} kind="sheet" label={props.label ?? tr("详情面板")} />;
 }
 
 /** Full-player coach marks retain the shared focus trap, inert background and back handling. */

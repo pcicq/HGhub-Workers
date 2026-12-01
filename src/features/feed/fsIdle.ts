@@ -1,52 +1,89 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DOMAttributes, type RefObject } from "react";
 
-/** 播放器控件闲置自动隐藏（#146-3）。
- * 桌面：2.8s，键盘聚焦控件/菜单时不隐藏（原行为不变）。
- * 移动沉浸全屏：按设置秒数（0=不自动隐藏）；拖动进度条期间挂起隐藏计时。 */
+type IdlePhase = "visible" | "faded" | "hidden";
+const FADE_HOLD_MS = 3000;
+
+export type HomeNavIdle = { phase: IdlePhase; fadeOpacity: number; onActivity: () => void };
+export const HomeNavIdleContext = createContext<((value: HomeNavIdle | null) => void) | null>(null);
+
+export function useHomeNavIdle(active: boolean, phase: IdlePhase, fadeOpacity: number, onActivity: () => void) {
+  const publish = useContext(HomeNavIdleContext);
+  useLayoutEffect(() => {
+    if (active) publish?.({ phase, fadeOpacity, onActivity });
+  }, [active, phase, fadeOpacity, onActivity, publish]);
+  useLayoutEffect(() => {
+    if (active && publish) return () => publish(null);
+  }, [active, publish]);
+}
+
+/** One two-stage timer for ordinary and fullscreen Feed playback. */
 export function useFsIdle(
   isDesktop: boolean,
   fs: boolean,
-  paused: boolean,
-  mobileSecs: number,
-  boxRef: RefObject<HTMLDivElement | null>,
-  suspended = false,
+  delaySecs: number,
+  transparency: number,
+  rootRef: RefObject<HTMLDivElement | null>,
+  suspended: boolean,
 ) {
-  const [idle, setIdle] = useState(false);
+  const [idle, setIdle] = useState(false); // User-requested clean screen, independent of automatic idle.
+  const [timedPhase, setTimedPhase] = useState<IdlePhase>("visible");
+  const enabled = delaySecs > 0 && !suspended;
+  const phase = enabled ? timedPhase : "visible";
+  const options = useRef({ enabled, delaySecs });
+  options.current = { enabled, delaySecs };
   const timer = useRef<number | undefined>(undefined);
-  const delay = isDesktop ? 2800 : fs ? mobileSecs * 1000 : 0;
-  const delayRef = useRef(delay);
-  delayRef.current = delay;
-  const suspendedRef = useRef(suspended);
-  suspendedRef.current = suspended;
+  const consumeSurfaceClick = useRef(false);
 
+  const stop = useCallback(() => window.clearTimeout(timer.current), []);
   const arm = useCallback(() => {
-    window.clearTimeout(timer.current);
-    timer.current = undefined;
-    if (!delayRef.current || suspendedRef.current) return;
+    stop();
+    setTimedPhase("visible");
+    const canFade = () => {
+      if (!options.current.enabled || document.hidden) return false;
+      const focus = document.activeElement;
+      if (!isDesktop || !focus || !rootRef.current?.contains(focus)) return true;
+      try { return !focus.matches(":focus-visible"); }
+      catch { return !focus.closest(".desktop-controls"); }
+    };
+    if (!canFade()) return;
     timer.current = window.setTimeout(() => {
-      if (suspendedRef.current) return;
-      // Keyboard users must keep seeing the focused control/menu.
-      if (isDesktop && boxRef.current?.parentElement?.contains(document.activeElement) && document.activeElement?.closest(".desktop-controls")) return;
-      setIdle(true);
-    }, delayRef.current);
-  }, [isDesktop, boxRef]);
-
+      if (!canFade()) return;
+      setTimedPhase("faded");
+      timer.current = window.setTimeout(() => setTimedPhase(canFade() ? "hidden" : "visible"), FADE_HOLD_MS);
+    }, options.current.delaySecs * 1000);
+  }, [isDesktop, rootRef, stop]);
   const wake = useCallback(() => { setIdle(false); arm(); }, [arm]);
 
   useEffect(() => {
-    if (isDesktop || fs) wake();
-    else { setIdle(false); window.clearTimeout(timer.current); }
-    return () => window.clearTimeout(timer.current);
-  }, [isDesktop, fs, wake]);
+    arm();
+    document.addEventListener("visibilitychange", arm);
+    return () => { stop(); document.removeEventListener("visibilitychange", arm); };
+  }, [arm, stop, delaySecs, enabled, fs]);
 
-  useEffect(() => {
-    if (paused || suspended) {
-      setIdle(false);
-      window.clearTimeout(timer.current);
-    } else if (isDesktop || fs) {
+  const activity: DOMAttributes<HTMLDivElement> = {
+    onFocusCapture: arm,
+    onBlurCapture: arm,
+    onPointerMove: isDesktop ? arm : undefined,
+    onWheelCapture: arm,
+    onPointerDownCapture(event) {
+      const surface = event.target instanceof Element && !!event.target.closest("[data-playback-surface]");
+      if (!isDesktop && surface) return; // The gesture handler must first see the idle state.
+      consumeSurfaceClick.current = isDesktop && phase === "hidden" && surface;
       arm();
-    }
-  }, [paused, suspended, isDesktop, fs, arm]);
-
-  return { idle, setIdle, wake, arm };
+    },
+    onClickCapture(event) {
+      if (!consumeSurfaceClick.current) return;
+      consumeSurfaceClick.current = false;
+      if (event.detail === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+  };
+  const fadeOpacity = (100 - transparency) / 100;
+  const stageProps = {
+    ...activity,
+    "data-idle-controls": phase,
+    style: { "--idle-controls-opacity": fadeOpacity } as CSSProperties,
+  };
+  return { idle, setIdle, wake, arm, phase, fadeOpacity, stageProps };
 }

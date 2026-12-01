@@ -1,5 +1,6 @@
 import { Children, forwardRef, type ButtonHTMLAttributes, type CSSProperties, type FormHTMLAttributes, type HTMLAttributes, type ImgHTMLAttributes, type InputHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { cn } from "../../lib/cn";
+import { tr } from "../../i18n";
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
@@ -34,10 +35,11 @@ export function SegmentedControl({ children, className, style, activeIndex, ...p
   const segments = Children.toArray(children);
   const count = Math.max(segments.length, 1);
   const index = Math.max(0, Math.min(activeIndex, count - 1));
+  const empty = activeIndex < 0;
   /* The selected index lives here so segment count and indicator travel cannot drift apart. */
   /* Keep rendered segment children untouched for focus and accessibility order. */
   const segmentStyle = { ...style, "--segment-count": count, "--segment-index": index } as SegmentedStyle;
-  return <div {...props} style={segmentStyle} className={cn("ios-segmented", className)} role={props.role ?? "group"} aria-label={props["aria-label"] ?? "切换内容"}>
+  return <div {...props} style={segmentStyle} data-empty={empty || undefined} className={cn("ios-segmented", className)} role={props.role ?? "group"} aria-label={props["aria-label"] ?? tr("切换内容")}>
     <span className="ios-segmented-indicator" aria-hidden="true" />
     <span className="ios-segmented-items">{segments}</span>
   </div>;

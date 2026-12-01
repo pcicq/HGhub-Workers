@@ -1,5 +1,5 @@
 import { Button, Image, Surface } from "./ios/controls";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { cover, platform } from "../api/api";
 import { getFullscreenElement, onFullscreenChange } from "../lib/fullscreen";
@@ -7,20 +7,23 @@ export { Sheet, Modal } from "./ios/overlays";
 import { useToasts } from "../model/store";
 import { Loader } from "./ios/effects";
 import { IBoltF, ICheck, IGlobe, IHeartF, IMinus, ISparkF, IStarF } from "./icons";
+import { tr } from "../i18n";
 
 /* ——— 头像 ——— */
 export function Avatar({ hue = 250, icon, name, size = 40, ring = false, className = "" }: {
   hue?: number; icon?: React.ReactNode; name?: string; size?: number; ring?: boolean; className?: string;
 }) {
+  const safeHue = Number.isFinite(hue) ? hue : 250;
+  const monogram = ((name || "").trim().replace(/^@+/, "")[0] || "H").toUpperCase();
   const inner = (
     <div className="w-full h-full rounded-full flex items-center justify-center overflow-hidden font-semibold"
-      style={{ background: `hsl(${hue} 22% 30%)`, color: `hsl(${hue} 70% 88%)` }}>
-      {icon ?? <span style={{ fontSize: size * 0.42 }} className="leading-none">{(name || "H").replace(/^@/, "")[0].toUpperCase()}</span>}
+      style={{ background: `hsl(${safeHue} 22% 30%)`, color: `hsl(${safeHue} 70% 88%)` }}>
+      {icon ?? <span style={{ fontSize: size * 0.42 }} className="leading-none">{monogram}</span>}
     </div>
   );
   return (
     <div className={`shrink-0 ${className}`} style={{ width: size, height: size }}>
-      {ring ? <div className="w-full h-full rounded-full p-[2px] bg-primary"><div className="w-full h-full rounded-full bg-bg p-[2px]">{inner}</div></div> : inner}
+      {ring ? <div className="w-full h-full rounded-full p-[2px]" style={{ background: "linear-gradient(135deg, var(--p-accent), color-mix(in srgb, var(--p-accent) 36%, var(--ios-edge)))" }}><div className="w-full h-full rounded-full bg-bg p-[2px]">{inner}</div></div> : inner}
     </div>
   );
 }
@@ -59,12 +62,42 @@ export function Empty({ icon, title, sub, action, onAction }: {
 }
 
 /* ——— Toast ——— */
+let rotatedToastHost: Element | null = null;
+const rotatedHostListeners = new Set<() => void>();
+const emitRotatedHost = () => { rotatedHostListeners.forEach((fn) => fn()); };
+const subscribeRotatedHost = (fn: () => void) => {
+  rotatedHostListeners.add(fn);
+  return () => { rotatedHostListeners.delete(fn); };
+};
+const getRotatedToastHost = () => (rotatedToastHost?.isConnected ? rotatedToastHost : null);
+/** Register the active CSS-rotated fullscreen stage so ToastHost reacts before paint. */
+export function registerRotatedToastHost(el: Element | null) {
+  if (!el) return undefined;
+  if (rotatedToastHost !== el) {
+    rotatedToastHost = el;
+    emitRotatedHost();
+  }
+  return () => {
+    if (rotatedToastHost !== el) return;
+    rotatedToastHost = null;
+    emitRotatedHost();
+  };
+}
+
 export function ToastHost() {
   const toasts = useToasts();
   const [fsHost, setFsHost] = useState<Element | null>(() => getFullscreenElement());
+  const registeredRotatedHost = useSyncExternalStore(subscribeRotatedHost, getRotatedToastHost);
   useEffect(() => onFullscreenChange(() => setFsHost(getFullscreenElement())), []);
+  /* The CSS-rotated landscape stage is itself a rotated coordinate system: local
+     bottom: 96px sits horizontally centered above the bottom controls when viewed
+     in landscape (#181). */
+  const rotatedHost = fsHost ? null : (registeredRotatedHost ?? document.querySelector(".player-root.fs-landscape"));
+  const host = fsHost || rotatedHost;
   const content = (
-    <div role="status" aria-live="polite" aria-atomic="true" className="ios-toast-host absolute inset-x-0 z-[300] flex flex-col items-center gap-2 pointer-events-none px-6" style={{ bottom: "calc(var(--sab, 0px) + 96px)" }}>
+    <div role="status" aria-live="polite" aria-atomic="true"
+      className="ios-toast-host absolute inset-x-0 z-[300] flex flex-col items-center gap-2 pointer-events-none px-6"
+      style={{ bottom: rotatedHost ? "96px" : "calc(var(--sab, 0px) + 96px)" }}>
       {toasts.map((t) =>
         t.line ? (
           <div
@@ -82,7 +115,7 @@ export function ToastHost() {
             </span>
             <div className="min-w-0">
               <div className="text-[14px] font-semibold text-on leading-tight">
-                {t.line.region === "cn" ? "国内线路" : "国外线路"}
+                {t.line.region === "cn" ? tr("国内线路") : tr("国外线路")}
               </div>
               <div className="text-[12px] text-dim leading-tight mt-0.5 truncate">{t.line.host}</div>
             </div>
@@ -115,7 +148,7 @@ export function ToastHost() {
       )}
     </div>
   );
-  return fsHost ? createPortal(content, fsHost) : content;
+  return host ? createPortal(content, host) : content;
 }
 
 /* ——— 图片（骨架 + 渐显，自动走本地解密协议） ——— */
@@ -139,8 +172,8 @@ function ImageLoad({ url, alt, className, eager, raw, loadingIndicator }: {
   return (
     <div className={`ios-image absolute inset-0 overflow-hidden ${className}`} data-ui="image-frame">
       {!ok && !err && <div className="absolute inset-0 shimmer" />}
-      {loadingIndicator && !ok && <div className="absolute inset-0 grid place-items-center"><Loader label="封面加载中" /></div>}
-      {err && !loadingIndicator && <div className="ios-image-error" role="img" aria-label={alt || "封面暂不可用"}>HG</div>}
+      {loadingIndicator && !ok && <div className="absolute inset-0 grid place-items-center"><Loader label={tr("封面加载中")} /></div>}
+      {err && !loadingIndicator && <div className="ios-image-error" role="img" aria-label={alt || tr("封面暂不可用")}>HG</div>}
       {url && <Image src={retryUrl} alt={alt} loading={eager ? "eager" : "lazy"}
         onLoad={() => { setOk(true); setErr(false); }}
         onError={() => { if (!raw && attempt < 2) setAttempt(attempt + 1); else setErr(true); }}

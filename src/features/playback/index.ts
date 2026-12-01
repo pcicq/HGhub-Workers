@@ -1,6 +1,6 @@
 export { default as Player } from "./Player";
 export { default as PlayerControls } from "./PlayerControls";
-export { default as PlaybackLock } from "./PlaybackLock";
+export { default as PlaybackLock, playbackLockRightInset } from "./PlaybackLock";
 export { PlaybackProgress, PlaybackTime } from "./PlaybackProgress";
 export { default as VideoSurface } from "./VideoSurface";
 export type { VideoHandle } from "./VideoSurface";
@@ -11,6 +11,7 @@ export { createPlaybackClock } from "./playbackClock";
 export type { PlaybackClock } from "./playbackClock";
 export { mediaErrorMessage } from "./mediaErrors";
 export { connectNativeMedia, playbackSource } from "./mediaTransport";
+export { BufferingIndicator, formatNetSpeed, useMediaSpeed } from "./BufferingIndicator";
 export { useInlinePlayerFullscreen } from "./useInlinePlayerFullscreen";
 export { usePlaybackActivity } from "./usePlaybackActivity";
 export { useProxyPlaybackRecovery } from "./useProxyPlaybackRecovery";

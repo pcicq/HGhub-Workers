@@ -1,27 +1,34 @@
 import { useSyncExternalStore } from "react";
+import { tr } from "../i18n";
 
-export type ContentPreferences = { blockedTags: string[]; paused: boolean; hideUntagged: boolean };
+export type ContentPreferences = { blockedTags: string[]; pinnedTags: string[]; paused: boolean; hideUntagged: boolean };
 export const CONTENT_PREFERENCES_KEY = "hghubx_content_preferences_v1";
 export const MAX_BLOCKED_TAGS = 200;
+export const MAX_PINNED_TAGS = 24;
 export const MAX_TAG_LENGTH = 64;
 
 const displayTag = (value: unknown): string => typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
 /** Exact tag identity only: punctuation and neighbouring words are not fuzzy matched. */
 export const normalizeTag = (value: string): string => displayTag(value).toLowerCase();
-function tagList(value: unknown): string[] {
+function tagList(value: unknown, max = MAX_BLOCKED_TAGS): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>(), result: string[] = [];
   for (const candidate of value) {
     const name = displayTag(candidate), key = normalizeTag(name);
     if (!name || name.length > MAX_TAG_LENGTH || seen.has(key)) continue;
     seen.add(key); result.push(name);
-    if (result.length >= MAX_BLOCKED_TAGS) break;
+    if (result.length >= max) break;
   }
   return result;
 }
 function normalizePreferences(value: unknown): ContentPreferences {
   const data = value && typeof value === "object" ? value as Partial<ContentPreferences> : {};
-  return { blockedTags: tagList(data.blockedTags), paused: data.paused === true, hideUntagged: data.hideUntagged === true };
+  return {
+    blockedTags: tagList(data.blockedTags),
+    pinnedTags: tagList(data.pinnedTags, MAX_PINNED_TAGS),
+    paused: data.paused === true,
+    hideUntagged: data.hideUntagged === true,
+  };
 }
 function readPreferences(): ContentPreferences {
   try { return normalizePreferences(JSON.parse(localStorage.getItem(CONTENT_PREFERENCES_KEY) || "null")); }
@@ -55,8 +62,8 @@ export function blockReason(tags: readonly string[] | undefined, preferences: Co
     const rank = index.get(key);
     if (rank !== undefined && rank < first) first = rank;
   }
-  if (!hasTags) return preferences.hideUntagged ? "未提供标签" : null;
-  return first < Infinity ? `屏蔽标签：${preferences.blockedTags[first]}` : null;
+  if (!hasTags) return preferences.hideUntagged ? tr("未提供标签") : null;
+  return first < Infinity ? tr("屏蔽标签：{0}", preferences.blockedTags[first]) : null;
 }
 
 type Snapshot = { preferences: ContentPreferences; revision: number; storageError: string | null };
@@ -69,7 +76,7 @@ function update(next: ContentPreferences) {
   if (same(snapshot.preferences, preferences) && !snapshot.storageError) return;
   let storageError: string | null = null;
   try { localStorage.setItem(CONTENT_PREFERENCES_KEY, JSON.stringify(preferences)); }
-  catch { storageError = "本次偏好已生效，但本机保存失败；重启后可能恢复原设置。"; }
+  catch { storageError = tr("本次偏好已生效，但本机保存失败；重启后可能恢复原设置。"); }
   snapshot = { preferences, revision: snapshot.revision + 1, storageError };
   emit();
 }
@@ -92,12 +99,35 @@ const getSnapshot = () => snapshot;
 const actions = {
   blockTags(tags: string[]) { update({ ...snapshot.preferences, blockedTags: [...snapshot.preferences.blockedTags, ...(Array.isArray(tags) ? tags : [])] }); },
   unblockTag(tag: string) { update({ ...snapshot.preferences, blockedTags: snapshot.preferences.blockedTags.filter(name => normalizeTag(name) !== normalizeTag(tag)) }); },
+  togglePinnedTag(tag: string) {
+    const name = displayTag(tag), key = normalizeTag(name);
+    if (!name || !key || name.length > MAX_TAG_LENGTH) return;
+    const exists = snapshot.preferences.pinnedTags.some(item => normalizeTag(item) === key);
+    update({
+      ...snapshot.preferences,
+      pinnedTags: exists
+        ? snapshot.preferences.pinnedTags.filter(item => normalizeTag(item) !== key)
+        : [name, ...snapshot.preferences.pinnedTags].slice(0, MAX_PINNED_TAGS),
+    });
+  },
   setPaused(paused: boolean) { if (typeof paused === "boolean") update({ ...snapshot.preferences, paused }); },
   setHideUntagged(hideUntagged: boolean) { if (typeof hideUntagged === "boolean") update({ ...snapshot.preferences, hideUntagged }); },
   clearBlockedTags() { update({ ...snapshot.preferences, blockedTags: [] }); },
   isTagBlocked(tag: string) { return tagIndex(snapshot.preferences).has(normalizeTag(tag)); },
+  isTagPinned(tag: string) { return snapshot.preferences.pinnedTags.some(item => normalizeTag(item) === normalizeTag(tag)); },
   blockReason(tags: readonly string[] | undefined) { return blockReason(tags, snapshot.preferences); },
 };
+
+export function mergeContentPreferences(incoming: Partial<ContentPreferences> | null | undefined): void {
+  if (!incoming || typeof incoming !== "object") return;
+  const cur = snapshot.preferences;
+  update({
+    blockedTags: Array.isArray(incoming.blockedTags) ? [...cur.blockedTags, ...incoming.blockedTags] : cur.blockedTags,
+    pinnedTags: Array.isArray(incoming.pinnedTags) ? [...cur.pinnedTags, ...incoming.pinnedTags] : cur.pinnedTags,
+    paused: typeof incoming.paused === "boolean" ? incoming.paused : cur.paused,
+    hideUntagged: typeof incoming.hideUntagged === "boolean" ? incoming.hideUntagged : cur.hideUntagged,
+  });
+}
 
 /** A single stable external snapshot keeps settings, cards and the player in sync. */
 export function useContentPreferences() {

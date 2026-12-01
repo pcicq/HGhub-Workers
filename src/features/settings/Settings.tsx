@@ -54,7 +54,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
     });
     return () => cancelAnimationFrame(frame);
   }, [initialSection]);
-  const section = (title: SettingGroup, children: ReactNode) => <SettingsSection title={title}
+  const section = (title: SettingGroup, children: ReactNode) => <SettingsSection group={title} title={title}
     open={openGroups.has(title)} onToggle={() => setOpenGroups(previous => {
       const next = new Set(previous);
       if (next.has(title)) next.delete(title); else next.add(title);
