@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "sync:upstream": "node scripts/sync-upstream.mjs",
+    "sync:upstream:apply": "node scripts/sync-upstream.mjs --apply",
     "test:h5-coverage": "node scripts/test-h5-rpc-coverage.mjs",
     "test:h5-worker": "node scripts/test-h5-worker.mjs",
     "h5:build": "npm run build && node scripts/test-h5-rpc-coverage.mjs",
