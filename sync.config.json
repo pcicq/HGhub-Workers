@@ -4,7 +4,23 @@
   "ref": "v3.3.0",
   "exclude": [
     "tv/",
-    "features/i18n/"
+    "features/i18n/",
+    "app/DemoSourceBanner.tsx",
+    "app/startup/SourceOnboarding.tsx",
+    "features/settings/SourceManager.tsx",
+    "features/settings/SourceSelect.tsx",
+    "features/settings/SourceOrganizationPanel.tsx",
+    "features/settings/SourceCheckbox.tsx",
+    "features/settings/useSourceChecks.ts",
+    "features/settings/SubscriptionPicker.tsx",
+    "features/settings/sourceOrganization.ts",
+    "features/settings/source-checkbox.css",
+    "features/settings/ReleaseNotes.tsx",
+    "features/settings/release-notes.css",
+    "features/settings/SettingsDisclosure.tsx",
+    "features/settings/IdleControlsSetting.tsx",
+    "features/settings/SkipIntroOutroSetting.tsx",
+    "styles/source-select.css"
   ],
   "keepLocal": [
     "h5/",
