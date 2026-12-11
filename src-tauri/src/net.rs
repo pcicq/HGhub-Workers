@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// 默认上游（固定线路 1）。
-pub const DEFAULT_BASE: &str = "https://huangguoai.com";
+pub const DEFAULT_BASE: &str = "https://afy3.wysqmxmna.cc";
 
 /// 当前上游基址（不带结尾斜杠）。可在设置里切到固定线路 2 或镜像线路，运行时立即生效。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +85,10 @@ pub fn normalize_base(raw: &str) -> Option<String> {
 /// 自定义线路必须由用户显式保存；旧格式文件只恢复地址，不自动授予登录权限。
 /// 会话仍绑定 origin，切换地址不会把已有 token 发送给另一个站点。
 pub fn trusted_auth_origin(origin: &str) -> bool {
-    matches!(origin, "https://huangguoai.com" | "https://huangguoai.ai")
+    matches!(origin,
+        "https://afy3.wysqmxmna.cc" | "https://ssppu.pkkeywzc.cc"
+        | "https://yya4.wysqmxmna.cc" | "https://gtkq.pkkeywzc.cc"
+        | "https://huangguoai.com" | "https://huangguoai.ai")
         || crate::lines::is_trusted_mirror(origin)
         || BASE.read().is_ok_and(|line| line.custom && line.base == origin)
 }

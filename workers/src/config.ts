@@ -10,11 +10,14 @@ export const CHANNEL = "h5";
 export const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-/** 与 src-tauri/src/net.rs 的 DEFAULT_BASE 一致 */
-export const DEFAULT_BASE = "https://huangguoai.com";
-/** 与上游 src-tauri/src/lines/mirror.rs 的 fixed() 一致；huangguoai.ai 只是导航页，不再作为 API 线路 */
+/** 与 src-tauri/src/net.rs 的 DEFAULT_BASE 一致；旧主站 huangguoai.com 已失效，改用官方发布页当前入口 */
+export const DEFAULT_BASE = "https://afy3.wysqmxmna.cc";
+/** 与官方源包 publishOrigins（gitlab.com/huangguotv）README 当前入口一致，均已实测 /api/videos 返回 200 */
 export const FIXED_LINES = [
-  { name: "固定线路 1", url: "https://huangguoai.com" },
+  { name: "固定线路 1", url: "https://afy3.wysqmxmna.cc" },
+  { name: "固定线路 2", url: "https://ssppu.pkkeywzc.cc" },
+  { name: "固定线路 3", url: "https://yya4.wysqmxmna.cc" },
+  { name: "固定线路 4", url: "https://gtkq.pkkeywzc.cc" },
 ];
 
 /** 媒体代理前缀，必须与前端 src/shared/api/api.ts 在 H5 下的 LOCAL 一致 */

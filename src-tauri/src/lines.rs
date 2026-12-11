@@ -7,13 +7,14 @@ use std::collections::HashSet;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-pub const FIXED: [(&str, &str); 2] = [
-    ("固定线路 1", "https://huangguoai.com"),
-    ("固定线路 2", "https://huangguoai.ai"),
+pub const FIXED: [(&str, &str); 4] = [
+    ("固定线路 1", "https://afy3.wysqmxmna.cc"),
+    ("固定线路 2", "https://ssppu.pkkeywzc.cc"),
+    ("固定线路 3", "https://yya4.wysqmxmna.cc"),
+    ("固定线路 4", "https://gtkq.pkkeywzc.cc"),
 ];
-const PUBLISH_PAGES: [&str; 2] = [
-    "https://huangguoai.pages.dev/",
-    "https://huang-guo.pages.dev/",
+const PUBLISH_PAGES: [&str; 1] = [
+    "https://huangguo88.pages.dev/",
 ];
 const MIRROR_MAX: usize = 60;
 const PUBLISH_ARRAY_MAX: usize = 256;

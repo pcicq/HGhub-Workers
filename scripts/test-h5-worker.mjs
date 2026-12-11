@@ -141,7 +141,7 @@ let cookie = "";
   // line_state 是纯本地命令，不会触发上游 fetch
   const r = await worker.fetch(post("/hg/rpc", { cmd: "line_state" }, { cookie }), env);
   const j = await r.json();
-  check("同源 RPC 返回 channel/api/data", r.status === 200 && j.channel === "h5" && j.api === 1 && j.data?.fixed?.length === 1);
+  check("同源 RPC 返回 channel/api/data", r.status === 200 && j.channel === "h5" && j.api === 1 && j.data?.fixed?.length === 4);
 }
 {
   const r = await worker.fetch(post("/hg/rpc", { cmd: "no_such_cmd" }, { cookie }), env);
@@ -291,9 +291,9 @@ const offlineFetch = async () => { throw new Error("offline"); };
 {
   const r = await call("line_state");
   const j = await r.json();
-  check("线路状态含一条固定线路且默认非自定义",
-    r.status === 200 && j.data.base === "https://huangguoai.com"
-    && j.data.custom === false && j.data.fixed.length === 1);
+  check("线路状态含固定线路且默认非自定义",
+    r.status === 200 && j.data.base === "https://afy3.wysqmxmna.cc"
+    && j.data.custom === false && j.data.fixed.length === 4);
 }
 
 let customLineCookie = "";
@@ -315,7 +315,7 @@ let customLineCookie = "";
 {
   const r = await call("line_reset", {}, customLineCookie);
   const j = await r.json();
-  check("恢复主站清除自定义标记", r.status === 200 && j.data.base === "https://huangguoai.com" && j.data.custom === false);
+  check("恢复主站清除自定义标记", r.status === 200 && j.data.base === "https://afy3.wysqmxmna.cc" && j.data.custom === false);
 }
 for (const [name, url] of [
   ["私网 IP 自定义线路被拒绝", "https://127.0.0.1/"],
@@ -337,9 +337,8 @@ await withFetch(publishFetch, async () => {
   check("镜像列表来自两个发布页且去重交错",
     r.status === 200 && j.data.items.length === 4 && j.data.items[0].url === "https://one.a.example");
   check("推荐镜像把当前线路置于首位",
-    j.data.recommended[0].url === "https://huangguoai.com" && j.data.recommended.length > 1);
-  check("发布源信息回传", j.data.source.includes("huangguoai.pages.dev")
-    && j.data.source.includes("huang-guo.pages.dev"));
+    j.data.recommended[0].url === "https://afy3.wysqmxmna.cc" && j.data.recommended.length > 1);
+  check("发布源信息回传", j.data.source.includes("huangguo88.pages.dev"));
   const s = await call("line_set", { url: "https://one.a.example" });
   check("已发布镜像可直接切换", s.status === 200 && (await s.json()).data === "https://one.a.example");
 });
@@ -380,7 +379,7 @@ await withFetch(publishFetch, async () => {
   const aj = await a.json();
   check("自动选线主站可用时优先主站",
     a.status === 200 && aj.data.cancelled === false && aj.data.pick.reason === "main-ok"
-    && aj.data.pick.base === "https://huangguoai.com");
+    && aj.data.pick.base === "https://afy3.wysqmxmna.cc");
 
   const t = await call("line_try_main");
   const tj = await t.json();
@@ -388,14 +387,14 @@ await withFetch(publishFetch, async () => {
 
   const h = await call("line_health");
   const hj = await h.json();
-  check("线路体检返回当前线路", h.status === 200 && hj.data.ok === true && hj.data.base === "https://huangguoai.com");
+  check("线路体检返回当前线路", h.status === 200 && hj.data.ok === true && hj.data.base === "https://afy3.wysqmxmna.cc");
 });
 await withFetch(offlineFetch, async () => {
   const r = await call("line_auto");
   const j = await r.json();
   check("全部探测失败时保持当前线路",
     r.status === 200 && j.data.pick.reason === "all-down" && j.data.switched === false
-    && j.data.base === "https://huangguoai.com");
+    && j.data.base === "https://afy3.wysqmxmna.cc");
 });
 
 if (failed) {

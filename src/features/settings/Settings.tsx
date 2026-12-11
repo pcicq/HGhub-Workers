@@ -400,10 +400,10 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               <span className="text-[13px] text-on/85">github.com/zxsos/HGhubX</span>
               <span className="ml-auto text-[12px] text-primary">打开</span>
             </Button>
-            <Button onClick={() => { copyText("https://huangguoai.com").then(() => toast("站点地址已复制", "ok")).catch(() => {}); }}
+            <Button onClick={() => { copyText("https://huangguo88.pages.dev").then(() => toast("发布页地址已复制", "ok")).catch(() => {}); }}
               className="w-full flex items-center gap-2 py-2.5 text-left pressable">
               <ILink size={15} className="text-mut" />
-              <span className="text-[13px] text-on/85">huangguoai.com</span>
+              <span className="text-[13px] text-on/85">huangguo88.pages.dev</span>
               <span className="ml-auto text-[12px] text-primary">复制</span>
             </Button>
             <div className="flex items-center gap-2 py-2.5">

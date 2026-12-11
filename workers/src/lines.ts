@@ -4,9 +4,10 @@
 import { FIXED_LINES, UA } from "./config";
 import { fetchGuarded, normalizeBase } from "./policy";
 
+// 旧的 pages.dev 发布页已失效；huangguo88.pages.dev 是当前官方 Cloudflare 发布页，
+// 与官方源包 manifest.publishOrigins 指向的 GitLab README 保持同步。
 export const PUBLISH_PAGES = [
-  "https://huangguoai.pages.dev/",
-  "https://huang-guo.pages.dev/",
+  "https://huangguo88.pages.dev/",
 ];
 
 const MIRROR_MAX = 60;
