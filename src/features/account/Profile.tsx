@@ -2,6 +2,7 @@ import { Button, SegmentedControl, Surface } from "../../shared/ui/ios/controls"
 import { Loader } from "../../shared/ui/ios/effects";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, APP_VERSION, fmt, isMobile, platform } from "../../shared/api/api";
+import { isH5 } from "../../transport";
 import type { Detail, Post } from "../../shared/api/types";
 import {
   detailEpisodeCount, favoriteWatchState, filterFavoriteVideoIds, formatWatchProgress, resolveResumeTarget,
@@ -670,12 +671,15 @@ function ProfileContent({ wide, active }: { wide: boolean; active: boolean }) {
     <div className="ios-page absolute inset-0 bg-bg flex flex-col">
       <div className={`ios-page-heading shrink-0 flex items-center ${scrolled ? "is-scrolled" : ""}`}>
         <h1 className="ios-page-title text-on">{tr("我的")}</h1>
-        {isMobile && (
+        {/* H5 桌面无 DesktopRail，设置入口放在「我的」页；扫一扫依赖移动弹层 */}
+        {(isMobile || isH5) && (
           <div className="ml-auto flex items-center gap-2">
-            <Button onClick={() => setScanOpen(true)} aria-label={tr("扫一扫")}
-              className="ios-icon-button">
-              <IScan size={17} strokeWidth={1.7} />
-            </Button>
+            {isMobile && (
+              <Button onClick={() => setScanOpen(true)} aria-label={tr("扫一扫")}
+                className="ios-icon-button">
+                <IScan size={17} strokeWidth={1.7} />
+              </Button>
+            )}
             <Button onClick={() => push({ kind: "settings" })} aria-label={tr("设置")}
               className="ios-icon-button">
               <ISettingsF size={19} />
