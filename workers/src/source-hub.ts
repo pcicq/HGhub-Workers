@@ -1,6 +1,7 @@
 // 源广场 JSON 中转：浏览器跨域拿不到 hub.zxsos.codes 的 CORS 头，由 Worker 同源代取。
-// 只放行固定域名 + 固定路径形态，限制体积，避免把 Worker 变成任意 URL 代理。
-import { allowedBases, fetchGuarded, json, parseTarget, readLine, type Env } from "./policy";
+// 源包导入入口仍只放行固定域名 + 固定路径形态；插件 fetch 按用户选择全放行公网，
+// 仅保留 SSRF 防护（parseTarget）、访问口令、同源校验与体积上限，不再做源包 origin 白名单。
+import { fetchGuarded, json, parseTarget } from "./policy";
 
 const HUB_ORIGIN = "https://hub.zxsos.codes";
 const MAX_BYTES = 256 * 1024;
@@ -84,14 +85,14 @@ export type SourceFetchReq = {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
-  /** 源包声明的 origins 白名单，URL 必须属于其中之一 */
+  /** 兼容旧插件字段：全放行后不再参与鉴权，仅保留字段形状 */
   origins?: string[];
 };
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-/** POST /hg/source/fetch：插件的 host.fetchAsync/fetch 走这里，按源包 origins 白名单 + SSRF 防护放行。 */
-export async function proxySourceFetch(request: Request, env?: Env): Promise<Response> {
+/** POST /hg/source/fetch：插件的 host.fetchAsync/fetch 走这里，仅保留 SSRF 防护，公网地址全放行。 */
+export async function proxySourceFetch(request: Request): Promise<Response> {
   let req: SourceFetchReq;
   try {
     req = await request.json() as SourceFetchReq;
@@ -103,33 +104,13 @@ export async function proxySourceFetch(request: Request, env?: Env): Promise<Res
   const method = (req.method ?? "GET").toUpperCase();
   if (!["GET", "POST"].includes(method)) return json({ error: "不支持的请求方法" }, 400);
 
-  // 目标必须属于源包声明的 origin；解析前先做 SSRF 防护
-  let target: URL;
+  // 只做 SSRF 防护：拒绝本机 / 内网 / 保留地址 / 非 HTTP(S) / 认证信息。
+  // 按用户选择，域名白名单整体移除，任意公网地址放行；访问口令与同源校验由入口统一负责。
   try {
     parseTarget(req.url);
-    target = new URL(req.url);
   } catch (error) {
     return json({ error: `目标地址被拒绝：${error instanceof Error ? error.message : String(error)}` }, 400);
   }
-  const origins = Array.isArray(req.origins) ? req.origins : [];
-  if (!origins.length && !env) return json({ error: "源包未声明可信 origin" }, 403);
-  // 对齐上游 runtime.rs:4929-4951：allowed_origins 还包含 trusted mirrors 与 active_line。
-  // 服务端用密封 Cookie 读取当前线路、加上固定线路作为兜底，避免浏览器端漏传线路时源整体 403。
-  let serverOrigins: string[] = [];
-  if (env) {
-    try {
-      const line = await readLine(request, env);
-      serverOrigins = [...allowedBases(env), line.base].filter((v): v is string => Boolean(v));
-    } catch { serverOrigins = allowedBases(env); }
-  }
-  const allowed = [...origins, ...serverOrigins].some((o) => {
-    try {
-      const base = new URL(o);
-      return base.protocol === target.protocol && base.host === target.host
-        && (target.pathname === "/" || target.pathname.startsWith(base.pathname.replace(/\/$/, "")));
-    } catch { return false; }
-  });
-  if (!allowed) return json({ error: `目标 origin 不在源包白名单：${target.origin}` }, 403);
 
   // 只转发安全的请求头，剔除可能伪造身份的敏感头（cookie/authorization 一律不发）。
   // 上游 runtime.rs:1974-1985 会把插件 headers 全量透传；H5 之前漏了 x-hg-*，

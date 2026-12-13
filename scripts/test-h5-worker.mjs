@@ -335,8 +335,8 @@ let customLineCookie = "";
   });
 }
 {
-  // 回归：源插件按 host.info.baseUrl 打当前线路，浏览器端传的 origins 只有 manifest 主域名。
-  // 上游 runtime.rs:4929-4951 把 active_line 加入 allowed_origins；H5 曾漏掉导致源整体 403。
+  // 用户选择「直接全放行」：插件 fetch 不再校验源包 origins 白名单或会话线路，
+  // 任意公网 HTTP(S) 地址都代取；SSRF 防护（parseTarget）与体积上限仍然保留。
   let seen = "";
   await withFetch(async (input) => {
     seen = typeof input === "string" ? input : input.url;
@@ -351,15 +351,26 @@ let customLineCookie = "";
       body: "{}",
     }, { cookie: `${cookie}; ${customLineCookie}` }), env);
     const j = await r.json();
-    check("插件 fetch 放行会话当前线路（服务端兜底）",
+    check("插件 fetch 放行任意公网域名（无需白名单）",
       r.status === 200 && j.ok === true && seen.includes("mirror.example.com"));
-    // 反向断言：不在白名单也不在会话线路里的目标仍必须拒绝，避免变成开放代理
     const bad = await worker.fetch(post("/hg/source/fetch", {
       url: "https://evil.example/api",
       method: "GET",
       origins: ["https://huangguoai.com"],
     }, { cookie: `${cookie}; ${customLineCookie}` }), env);
-    check("插件 fetch 仍拒绝无关域名", bad.status === 403);
+    check("插件 fetch 放行无关公网域名", bad.status === 200 && (await bad.json()).ok === true);
+    // 反向断言：本机 / 内网 / 链路本地 / 非 HTTP(S) 仍必须拒绝，避免 Worker 变成内网探针
+    for (const [name, url] of [
+      ["本机回环", "http://127.0.0.1/"],
+      ["内网主机名", "https://x.local/"],
+      ["链路本地", "http://169.254.1.1/"],
+      ["非 HTTP(S) 协议", "file:///etc/passwd"],
+    ]) {
+      const r = await worker.fetch(post("/hg/source/fetch", {
+        url, method: "GET", origins: [],
+      }, { cookie }), env);
+      check(`插件 fetch 拒绝${name}目标`, r.status === 400);
+    }
   });
 }
 {

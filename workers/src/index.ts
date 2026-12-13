@@ -182,9 +182,9 @@ export default {
       if (path === `${MEDIA_PREFIX}/source` && request.method === "GET") {
         return fetchSourcePackage(url.searchParams.get("url") ?? "");
       }
-      // 插件 host.fetchAsync：按源包 origins 白名单代取上游
+      // 插件 host.fetchAsync：全放行公网（仅 SSRF 防护），不再按源包 origins 白名单限制
       if (path === `${MEDIA_PREFIX}/source/fetch` && request.method === "POST") {
-        return proxySourceFetch(request, env);
+        return proxySourceFetch(request);
       }
       // 插件 host.crypto：ECDH/AES-GCM 等同步契约计算（私钥不出 Worker）
       if (path === `${MEDIA_PREFIX}/source/crypto` && request.method === "POST") {
