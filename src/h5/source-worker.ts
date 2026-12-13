@@ -61,34 +61,70 @@ function syncFetch(req: Record<string, any>): Record<string, unknown> {
   };
 }
 
-/** 简易 HTML 查询 shim（Worker 无 DOMParser）。支持 #id / .class / tag / [attr] 选取，返回 text/html/attrs。 */
-function htmlQuery(html: string, selector: string): Array<Record<string, string>> {
-  const src = String(html ?? "");
-  const sel = String(selector ?? "").trim();
-  const out: Array<Record<string, string>> = [];
-  try {
-    let re: RegExp;
-    if (sel.startsWith("#")) re = new RegExp(`<([a-z0-9]+)\\b[^>]*\\bid=["']${sel.slice(1)}["'][^>]*>([\\s\\S]*?)<\\/\\1>`, "ig");
-    else if (sel.startsWith(".")) re = new RegExp(`<([a-z0-9]+)\\b[^>]*\\bclass=["'][^"']*\\b${sel.slice(1)}\\b[^"']*["'][^>]*>([\\s\\S]*?)<\\/\\1>`, "ig");
-    else re = new RegExp(`<(${sel || "[a-z0-9]+"})\\b[^>]*>([\\s\\S]*?)<\\/\\1>`, "ig");
-    let m: RegExpExecArray | null;
-    let guard = 0;
-    while ((m = re.exec(src)) !== null && guard++ < 200) {
-      const openTag = m[0].slice(0, m[0].indexOf(">") + 1);
-      const attrs: Record<string, string> = {};
-      const ar = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(["'])(.*?)\2/g;
-      let am: RegExpExecArray | null;
-      while ((am = ar.exec(openTag)) !== null) attrs[am[1]] = am[3];
-      out.push({
-        text: (m[2] || "").replace(/<[^>]*>/g, "").trim(),
-        html: m[2] || "",
-        href: attrs.href || "",
-        src: attrs.src || "",
-        attrs: JSON.stringify(attrs),
-      });
-    }
-  } catch { /* 查询失败返回空 */ }
+/** 根据单段选择器构造元素正则：捕获组 1=标签名，2=内部 HTML。 */
+function selectorRegex(seg: string): RegExp {
+  const m = /^([a-zA-Z][\w-]*)?((?:[.#][\w-]+)*)((?:\[[^\]]*\])*)?$/.exec(seg.trim());
+  if (!m) return /(?!)/;
+  const tag = m[1] || "[\\w-]+";
+  let attrs = "";
+  for (const token of m[2].match(/[.#][\w-]+/g) ?? []) {
+    const v = token.slice(1);
+    if (token[0] === "#") attrs += `\\s[^>]*\\bid\\s*=\\s*["']${v}["']`;
+    else attrs += `\\s[^>]*\\bclass\\s*=\\s*["'][^"']*\\b${v}\\b[^"']*["']`;
+  }
+  for (const attr of m[3]?.match(/\[[^\]]*\]/g) ?? []) {
+    const am = /^\[([\w:-]+)(?:\s*=\s*["']?([^\]"']*)["']?)?\]$/.exec(attr);
+    if (!am) continue;
+    const escaped = (am[2] ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    attrs += am[2] === undefined
+      ? `\\s[^>]*\\b${am[1]}\\b`
+      : `\\s[^>]*\\b${am[1]}\\s*=\\s*["']?${escaped}["']?`;
+  }
+  return new RegExp(`<(${tag})\\b${attrs}[^>]*>([\\s\\S]*?)<\\/\\1>`, "ig");
+}
+
+function parseAttrs(open: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const ar = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(["'])(.*?)\2/g;
+  let am: RegExpExecArray | null;
+  while ((am = ar.exec(open)) !== null) out[am[1]] = am[3];
   return out;
+}
+
+/**
+ * 简易 HTML 查询 shim（Worker 无 DOMParser）。
+ * 支持空格分隔的后代选择器，每段支持 tag / .class / #id / [attr] / [attr=value] 组合，
+ * 例如 `section.hg-search-hot a.hg-search-hot__item`（页面解析型源常用）。
+ * 逐段在父节点内部查找，避免反向引用只能匹配最外层元素的问题。
+ */
+function htmlQuery(html: string, selector: string): Array<Record<string, string>> {
+  const segs = String(selector ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 8);
+  if (!segs.length) return [];
+  type Node = { html: string; open: string };
+  let scope: Node[] = [{ html: String(html ?? ""), open: "" }];
+  for (const seg of segs) {
+    const re = selectorRegex(seg);
+    const next: Node[] = [];
+    for (const parent of scope) {
+      let m: RegExpExecArray | null;
+      let guard = 0;
+      while ((m = re.exec(parent.html)) !== null && guard++ < 5000) {
+        next.push({ html: m[2] || "", open: m[0].slice(0, m[0].indexOf(">") + 1) });
+      }
+    }
+    scope = next;
+    if (!scope.length) break;
+  }
+  return scope.map((el) => {
+    const attrs = parseAttrs(el.open);
+    return {
+      text: el.html.replace(/<[^>]*>/g, "").trim(),
+      html: el.html,
+      href: attrs.href ?? "",
+      src: attrs.src ?? "",
+      attrs: JSON.stringify(attrs),
+    };
+  });
 }
 
 /** 把 JS 值同步写入 QuickJS context（递归，支持对象/数组/基本类型）。 */
