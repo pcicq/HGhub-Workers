@@ -50,8 +50,8 @@ function snapshot() {
   };
 }
 
-/** 首次启动默认订阅的源（用户指定）。 */
-const DEFAULT_SOURCE_URL = "https://hub.zxsos.codes/s/com.hghubx.huangguo.json";
+/** 首次启动默认订阅的源（用户指定）。内置同源副本，避免 Worker 出口被源广场 403 时订阅失败。 */
+const DEFAULT_SOURCE_PATH = "/huangguo-default.json";
 const DEFAULT_SOURCE_ID = "com.hghubx.huangguo";
 const LEGACY_DEFAULT_ID = "com.hghubx.hongguo-redfruit";
 // 换源必须同时换 key，否则已装旧源的用户会被 done 标记挡住，永远切不过来
@@ -61,6 +61,15 @@ let lastDefaultFailAt = 0;
 
 function markDefaultDone(): void {
   try { localStorage.setItem(DEFAULT_DONE_KEY, "done"); } catch { /* 隐私模式忽略 */ }
+}
+
+/** 从同源静态副本读取默认源包：不依赖源广场可用性 */
+async function fetchBundledPackage(): Promise<H5SourcePackage> {
+  const res = await fetch(DEFAULT_SOURCE_PATH, { credentials: "same-origin" });
+  const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+  if (!res.ok) throw new Error(String(data.error || `HTTP ${res.status}`));
+  if (!validatePackage(data)) throw new Error("内置默认源包结构不合法");
+  return { ...data, importedAt: Date.now() };
 }
 
 /** 无源或只有旧默认源时导入新源；失败冷却 60 秒，避免 source_state 频繁调用反复拉包 */
@@ -74,7 +83,7 @@ async function ensureDefaultSource(): Promise<void> {
   if (defaultTask) return defaultTask;
   defaultTask = (async () => {
     try {
-      const pkg = await fetchPackage(DEFAULT_SOURCE_URL);
+      const pkg = await fetchBundledPackage();
       sourceStore.add(pkg);
       sourceStore.remove(LEGACY_DEFAULT_ID); // 替换旧默认源，避免两个源并存
       sourceStore.setActiveId(String(pkg.manifest.id));

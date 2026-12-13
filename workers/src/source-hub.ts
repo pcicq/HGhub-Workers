@@ -152,5 +152,10 @@ export async function proxySourceFetch(request: Request): Promise<Response> {
   const buf = await response.arrayBuffer();
   if (buf.byteLength > MAX_RESPONSE_BYTES) return json({ error: "上游响应过大" }, 413);
   const text = new TextDecoder().decode(buf);
-  return json({ ok: response.ok, status: response.status, text });
+  // 插件靠 x-hg-public-json 判断走公开 JSON 还是加密握手，必须把这类头透传回去
+  const responseHeaders: Record<string, string> = {};
+  for (const [key, value] of response.headers.entries()) {
+    if (/^(content-type|x-hg-[a-z0-9-]+|etag|last-modified|cache-control)$/i.test(key)) responseHeaders[key] = value;
+  }
+  return json({ ok: response.ok, status: response.status, text, headers: responseHeaders });
 }

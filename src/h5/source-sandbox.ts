@@ -84,6 +84,25 @@ const BOOTSTRAP = String.raw`
     }
     return h.map(function(x){ return x.toString(16).padStart(8,"0"); }).join("");
   }
+  // 同步 fetch：加密协议源（QuickJS 契约）直接读 res.status/res.headers/res.text，不走 Promise。
+  // iframe 已放宽为 allow-same-origin，用同步 XHR 打同源 Worker 代理；代价是插件可触碰页面 DOM/Cookie。
+  function syncFetch(req) {
+    var xhr = new XMLHttpRequest();
+    xhr.open(req.method || "GET", "/hg/source/fetch", false);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.send(JSON.stringify({
+      url: req.url, method: req.method, headers: req.headers, body: req.body,
+      timeoutMs: req.timeoutMs, origins: ORIGINS,
+    }));
+    var data = {};
+    try { data = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
+    return {
+      ok: typeof data.ok === "boolean" ? data.ok : xhr.status >= 200 && xhr.status < 300,
+      status: typeof data.status === "number" ? data.status : xhr.status,
+      text: typeof data.text === "string" ? data.text : (xhr.responseText || ""),
+      headers: data.headers || {},
+    };
+  }
   // 同步随机数：部分源用 host.crypto.randomBytes(n).b64url 生成设备指纹，同样不能走异步 postMessage
   function randomBytes(n) {
     var arr = new Uint8Array(n || 16);
@@ -95,8 +114,8 @@ const BOOTSTRAP = String.raw`
   // host primitive：网络/存储经主线程代理；crypto 同步内联（插件同步取返回值）
   var host = {
     info: INFO,
-    fetchAsync: function (req) { return call("fetch", req); },
-    fetch: function (req) { return call("fetch", req); },
+    fetchAsync: syncFetch,
+    fetch: syncFetch,
     browserFetch: function (req) { return call("browserFetch", req); },
     htmlQuery: function (html, selector) { return call("htmlQuery", { html: html, selector: selector }); },
     crypto: {
@@ -178,7 +197,9 @@ export async function createSandbox(pkg: H5SourcePackage): Promise<SourceSandbox
     .replace("__PLUGIN_STORAGE__", readStorageSnapshot(String(pkg.manifest.id)));
 
   const iframe = document.createElement("iframe");
-  iframe.setAttribute("sandbox", "allow-scripts");
+  // 放宽为 allow-same-origin：加密协议源的 host.fetch 是同步阻塞契约，只能靠同源同步 XHR 实现。
+  // 用户已确认接受该安全代价——插件代码可访问页面 DOM / Cookie / localStorage。
+  iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
   iframe.style.cssText = "position:absolute;width:0;height:0;border:0;left:-9999px;top:-9999px";
   iframe.srcdoc = `<!doctype html><html><body><script>${bootstrap}<\/script></body></html>`;
 
@@ -264,9 +285,9 @@ export class SourceSandbox {
           credentials: "same-origin",
           body: JSON.stringify({ ...req, origins: this.origins }),
         });
-        const data = await res.json() as { ok?: boolean; status?: number; text?: string; error?: string };
+        const data = await res.json() as { ok?: boolean; status?: number; text?: string; headers?: Record<string, string>; error?: string };
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        return { ok: data.ok, status: data.status, text: data.text };
+        return { ok: data.ok, status: data.status, text: data.text, headers: data.headers ?? {} };
       }
       case "browserFetch":
         throw new Error("H5 沙箱不支持 browserFetch（需要真实浏览器过检），请换用 HTTP 模式源");
