@@ -1,44 +1,23 @@
 {
   "upstreamRemote": "upstream",
   "sourceDir": "src",
-  "ref": "v3.3.0",
+  "ref": "v3.8.2",
   "exclude": [
     "tv/",
-    "features/i18n/",
-    "app/DemoSourceBanner.tsx",
-    "app/startup/SourceOnboarding.tsx",
-    "features/settings/SourceManager.tsx",
-    "features/settings/SourceSelect.tsx",
-    "features/settings/SourceOrganizationPanel.tsx",
-    "features/settings/SourceCheckbox.tsx",
-    "features/settings/useSourceChecks.ts",
-    "features/settings/SubscriptionPicker.tsx",
-    "features/settings/sourceOrganization.ts",
-    "features/settings/source-checkbox.css",
-    "features/settings/ReleaseNotes.tsx",
-    "features/settings/release-notes.css",
-    "features/settings/SettingsDisclosure.tsx",
-    "features/settings/IdleControlsSetting.tsx",
-    "features/settings/SkipIntroOutroSetting.tsx",
-    "styles/source-select.css"
+    "features/i18n/"
   ],
   "keepLocal": [
     "h5/",
     "transport.ts"
   ],
   "localOverrides": [
-    "main.tsx",
-    "app/AcceptedApp.tsx",
-    "app/App.tsx",
-    "app/startup/LaunchAnimation.tsx",
-    "features/settings/LinePicker.tsx",
-    "features/settings/Settings.tsx",
-    "shared/ui/UsageAgreement.tsx"
+    "features/settings/LinePicker.tsx"
   ],
   "_notes": [
     "只同步 sourceDir（src/），仓库根文件与 workers/scripts/docs 一律不动。",
     "ref 必须是上游 tag：upstream/main 会被 force push 重写历史，禁止用分支 HEAD 作基线。",
-    "exclude：上游存在但 H5 渠道不要的目录（tv 电视端、i18n 多语言）。",
+    "exclude：上游存在但 H5 渠道不要的目录（tv 电视端、features/i18n 旧版目录）。",
+    "v3.8.2 起接入上游 i18n（shared/i18n）与 source 视频源体系，不再排除 source 相关文件。",
     "keepLocal：本仓库独有、上游没有的 H5 适配层，永远保留本地版本。",
     "localOverrides：两边都有但本地做过 H5 特化的文件，永远保留本地版本；上游对应改动需人工决定吸收。",
     "tauri 调用不需要在此适配：vite.config.ts 的 alias 已在构建期把 @tauri-apps/* 换成 h5/ 下的 shim。"
