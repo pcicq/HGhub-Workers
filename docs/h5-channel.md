@@ -114,7 +114,7 @@ corepack pnpm h5:deploy
 | 严格安全模式 | 固定开启 | 服务端强制，不提供关闭入口 |
 | 网络诊断 / 播放诊断日志落盘 / 清理缓存 | 降级为空操作 | 浏览器无应用数据目录；缓存由 TTL 控制 |
 | 桌面标题栏 / 窗口缩放 / 屏幕方向 / 退出应用 | 不适用 | 使用无壳网页布局 |
-| 第三方视频源（源广场一键导入） | 支持 | 首次启动无已装源时自动订阅红果短剧源（`com.hghubx.hongguo-redfruit`），成功后持久化标记、只导一次，删光源也不会反复装；也支持 `hghubx://import?url=...` 或网页 `?import=` / `?hghubx=` deep link；源包在浏览器 iframe 沙箱执行，网络经 Worker 按 `manifest.network.origins` 白名单代理；纯 `browserFetch`（浏览器过检）模式源不支持，需换 HTTP 模式源 |
+| 第三方视频源（源广场一键导入） | 支持 | 首次启动自动订阅默认源（`com.hghubx.huangguo`）；已装旧默认源的用户会自动替换，用户自己装的源不被覆盖；成功后持久化标记，不再反复导入。也支持 `hghubx://import?url=...` 或网页 `?import=` / `?hghubx=` deep link；源包在浏览器 iframe 沙箱执行，网络经 Worker 按 `manifest.network.origins` 白名单代理；纯 `browserFetch`（浏览器过检）模式源不支持，需换 HTTP 模式源 |
 | 源广场 18+ 内容 | 可见 | 源广场含成人内容源，导入后正常展示；仅限个人学习自用，禁止传播（见顶部警示） |
 
 ## 媒体链路：与桌面端 `media.rs` 的对照
