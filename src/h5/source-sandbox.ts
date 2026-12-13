@@ -57,7 +57,10 @@ export async function createSandbox(pkg: H5SourcePackage, lineBase = ""): Promis
     networkMode: pkg.manifest.network?.mode === "browser" ? "browser" : "http",
     limits: { maxHtmlBytes: 2 * 1024 * 1024, maxResponseBytes: 2 * 1024 * 1024, timeoutMs: 12_000 },
   };
-  const fetchOrigins = [...origins, ...publishOrigins];
+  // 对齐上游 runtime.rs:4929-4951 的 allowed_origins：origins + publishOrigins + 可信镜像 + active_line。
+  // 之前漏了 active_line，插件按 host.info.baseUrl 打当前线路域名，网关白名单只认主域名 → 全部 403，
+  // 表现为「客户端能用同一源、H5 内容为空」。当前线路必须一起注入 fetch 白名单。
+  const fetchOrigins = [...origins, ...publishOrigins, ...(lineBase ? [lineBase] : [])];
 
   const worker = new Worker(new URL("./source-worker.ts", import.meta.url), { type: "module" });
   const sourceId = String(pkg.manifest.id);

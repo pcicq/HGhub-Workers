@@ -184,7 +184,7 @@ export default {
       }
       // 插件 host.fetchAsync：按源包 origins 白名单代取上游
       if (path === `${MEDIA_PREFIX}/source/fetch` && request.method === "POST") {
-        return proxySourceFetch(request);
+        return proxySourceFetch(request, env);
       }
       // 插件 host.crypto：ECDH/AES-GCM 等同步契约计算（私钥不出 Worker）
       if (path === `${MEDIA_PREFIX}/source/crypto` && request.method === "POST") {

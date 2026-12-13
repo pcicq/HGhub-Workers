@@ -115,7 +115,7 @@ corepack pnpm h5:deploy
 | 浏览 / 搜索 / 详情 / 播放 / 热搜 | 支持 | 热搜为官网 SSR 片段正则解析，结构变化会退化为空列表 |
 | 登录 / 注册 / 评论 / 点赞 / 收藏 / 关注 / 观看历史 | 支持 | 复刻 v2.1.0 的 `expectedUserId` / `expectedOrigin` 身份绑定 |
 | 固定线路 / 自定义线路 | 支持 | `line_set` 放行固定线路、`H5_EXTRA_BASES`、活跃源 `discoverMirrors` 线路与可信发布页镜像；`line_custom_set` 需用户显式保存纯 HTTPS origin，写入加密 `hg_line` Cookie |
-| 镜像线路（来自当前源）/ 发布页镜像 | 支持 | 对齐上游 `lines::mirrors`：`line_mirrors` 优先调用活跃源 `discoverMirrors`，复刻 Rust 的 origin 规整/去重/上限 20；未提供时回退 `workers/src/lines.ts` 发布页模型；沙箱 `host.info` 补 `publishOrigins` 且 fetch 白名单含发布页域名；`host.info.baseUrl` 取当前线路，切线路后沙箱按 base 重建 |
+| 镜像线路（来自当前源）/ 发布页镜像 | 支持 | 对齐上游 `lines::mirrors`：`line_mirrors` 优先调用活跃源 `discoverMirrors`，复刻 Rust 的 origin 规整/去重/上限 20；未提供时回退 `workers/src/lines.ts` 发布页模型；沙箱 `host.info` 补 `publishOrigins`，fetch 白名单含发布页域名、**当前线路**与固定镜像（对齐上游 `allowed_origins`），请求头放行 `x-hg-*`（对齐上游全量透传）；`host.info.baseUrl` 取当前线路，切线路后沙箱按 base 重建 |
 | 线路探测 / 自动选线 / 回切主站 / 线路体检 | 支持 | 用 `/api/videos` 真实数据判活；`line_probe` 单次最多 24 条、`line_auto` 最多 10 个候选（边缘子请求预算，桌面端分别是 60 / 10） |
 | 应用内代理 / 检查更新 | 不支持 | 浏览器无应用级代理与安装包，出口由边缘运行时决定 |
 | 严格安全模式 | 固定开启 | 服务端强制，不提供关闭入口 |
@@ -167,7 +167,7 @@ corepack pnpm h5:deploy
 | 播放黑屏 | 看 `/hg/hls` 是否为 m3u8、URI 是否全部改写到 `/hg/seg`；再看分片是否 200/206 |
 | 登录后刷新掉登录 | `hg_session` Cookie 被拦截（无痕模式/第三方 Cookie 策略） |
 | 首次进入仍停在源引导页 | 默认源自动订阅失败：打开 Console 看是否有 `内置默认源包结构不合法` 或 `HTTP 4xx`；确认 `/huangguo-default.json` 可访问且包结构为 `{schemaVersion,manifest,code,updateUrls}`。该文件随 `dist/` 一起部署，不经过 Worker 出口，正常不会再出现源广场 403 |
-| 默认源装上了但内容为空 | 看 `/hg/source/fetch` 响应是否含 `x-hg-public-json`。新运行时在 Worker 内直接算 crypto，不再经过 `/hg/source/crypto`；Console 若出现 `插件加载失败` / `插件调用 xxx 超时`，先确认 Worker chunk（`/assets/source-worker-*.js`）与其拆分 chunk 全部 200、WASM 可加载。`host.crypto` 已对齐上游 SDK 契约：`ecdhP256Derive` 返回 `string[]`（非 `{keysB64}`）、`base64Decode` 返回字符串、`aes256GcmDecrypt` 返回 `{plaintextUtf8}`，已用真实浏览器验证 `home()` 调用链 |
+| 默认源装上了但内容为空 | 先查 `/hg/source/fetch` 是否 403「目标 origin 不在源包白名单」：上游 `runtime.rs:4929-4951` 把 `publishOrigins`、可信镜像和 `active_line` 一起放进 `allowed_origins`，H5 曾只放行 `manifest.origins`，插件按当前线路域名发请求被全量拒绝——客户端能用同一源而 H5 不行，首要怀疑这条。现已双向补齐：浏览器侧把当前线路注入 fetch 白名单，Worker 侧用密封线路 Cookie + 固定线路兜底。其次看请求头：上游 `runtime.rs:1974-1985` 全量透传插件 headers，H5 曾过滤掉 `X-HG-Public-JSON: 1`，导致源误入加密握手；现已放行 `x-hg-*` 但继续剔除 Cookie/Authorization。再看响应是否含 `x-hg-public-json`。新运行时在 Worker 内直接算 crypto，不再经过 `/hg/source/crypto`；Console 若出现 `插件加载失败` / `插件调用 xxx 超时`，先确认 Worker chunk（`/assets/source-worker-*.js`）与其拆分 chunk 全部 200、WASM 可加载。`host.crypto` 已对齐上游 SDK 契约：`ecdhP256Derive` 返回 `string[]`（非 `{keysB64}`）、`base64Decode` 返回字符串、`aes256GcmDecrypt` 返回 `{plaintextUtf8}`，已用真实浏览器验证 `home()` 调用链 |
 | 装了源但首页仍 503 | 确认前端是最新版：活跃源存在时 `api_feed` 应被 `src/transport.ts` 路由到插件 `home()`，Network 里不应再出现 `/hg/rpc` 的 `api_feed` 请求；若仍出现，说明浏览器缓存了旧前端，强刷或清缓存。也可用 Console 跑 `Object.keys(localStorage).filter(k=>k.startsWith("hghub_h5_"))` 看 `hghub_h5_default_source_v4` 是否为 `done`、`hghub_h5_active_source_v1` 是否为 `com.hghubx.huangguo` |
 | 线路面板仍显示固定 4 条而非源线路 | 确认已部署含源线路解析的版本：`line_mirrors` 应被 `src/transport.ts` 拦截并调用活跃源 `discoverMirrors`，Network 里不应出现 `/hg/rpc` 的 `line_mirrors`；若仍出现，说明未装源或源未实现该能力。黄果源实测返回 3 条（h03iyi/ssppu/gtkq），固定线路里的 afy3/yya4 已失效 |
 | 切线路后仍 307 | Network 看 `/hg/source/fetch` 的 `url` 是否为当前线路域名；旧版沙箱 `baseUrl` 固定用 `origins[0]`（主域名）会导致插件始终打主域名，需升级到 `host.info.baseUrl` 跟随当前线路的版本 |

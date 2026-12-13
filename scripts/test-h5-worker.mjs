@@ -313,6 +313,56 @@ let customLineCookie = "";
     r.status === 200 && j.data.base === "https://mirror.example.com" && j.data.custom === true);
 }
 {
+  // 回归：上游 runtime.rs:1974-1985 全量透传插件 headers；H5 曾过滤掉 X-HG-Public-JSON，
+  // 黄果源因此误判为需要加密握手。同时确认敏感头仍被剔除。
+  let sentHeaders = null;
+  await withFetch(async (input, init) => {
+    sentHeaders = new Headers(init?.headers);
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "content-type": "application/json", "x-hg-public-json": "1" },
+    });
+  }, async () => {
+    const r = await worker.fetch(post("/hg/source/fetch", {
+      url: "https://huangguoai.com/api/public/request",
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-HG-Public-JSON": "1", "Cookie": "a=1" },
+      origins: ["https://huangguoai.com"],
+      body: "{}",
+    }, { cookie }), env);
+    check("插件 fetch 透传 x-hg-* 请求头且剔除 Cookie",
+      r.status === 200 && sentHeaders?.get("x-hg-public-json") === "1" && !sentHeaders?.has("cookie"));
+  });
+}
+{
+  // 回归：源插件按 host.info.baseUrl 打当前线路，浏览器端传的 origins 只有 manifest 主域名。
+  // 上游 runtime.rs:4929-4951 把 active_line 加入 allowed_origins；H5 曾漏掉导致源整体 403。
+  let seen = "";
+  await withFetch(async (input) => {
+    seen = typeof input === "string" ? input : input.url;
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200, headers: { "content-type": "application/json" },
+    });
+  }, async () => {
+    const r = await worker.fetch(post("/hg/source/fetch", {
+      url: "https://mirror.example.com/api/public/request",
+      method: "POST",
+      origins: ["https://huangguoai.com"],
+      body: "{}",
+    }, { cookie: `${cookie}; ${customLineCookie}` }), env);
+    const j = await r.json();
+    check("插件 fetch 放行会话当前线路（服务端兜底）",
+      r.status === 200 && j.ok === true && seen.includes("mirror.example.com"));
+    // 反向断言：不在白名单也不在会话线路里的目标仍必须拒绝，避免变成开放代理
+    const bad = await worker.fetch(post("/hg/source/fetch", {
+      url: "https://evil.example/api",
+      method: "GET",
+      origins: ["https://huangguoai.com"],
+    }, { cookie: `${cookie}; ${customLineCookie}` }), env);
+    check("插件 fetch 仍拒绝无关域名", bad.status === 403);
+  });
+}
+{
   const r = await call("line_reset", {}, customLineCookie);
   const j = await r.json();
   check("恢复主站清除自定义标记", r.status === 200 && j.data.base === "https://afy3.wysqmxmna.cc" && j.data.custom === false);
