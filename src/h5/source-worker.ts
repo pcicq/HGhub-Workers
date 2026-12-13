@@ -165,6 +165,64 @@ function fromHandle(c: QuickJSContext, h: any): unknown {
   return c.dump(h);
 }
 
+/**
+ * host.fetchAsync 的同步 thenable 包装（在 QuickJS 内 eval，紧跟 injectHost 之后）。
+ *
+ * 上游部分源（已用真实 com.hghubx.rouvideo 源码验证）用 `fetchAsync(...).then(...)`
+ * 回调链，完全不使用 async/await。H5 网关是同步 XHR，结果在调用瞬间已就绪，因此用
+ * 「同步 thenable」替代真正的 Promise：.then() 立即执行回调并支持嵌套链 / .catch / .finally，
+ * 不需要 quickjs-emscripten 缺失的 executePendingJobs / microtask 驱动。
+ *
+ * __hgUnwrap 供 invokePlugin 把插件返回的 thenable 展平成真实数据（含 rejected 传播）。
+ */
+const THENABLE_SHIM = `
+globalThis.__makeThenable = function(state, value) {
+  var t = {
+    __hgThenable: true,
+    __hgState: state,
+    then: function(ok, fail) {
+      if (state === 'ok') {
+        if (typeof ok !== 'function') return t;
+        try {
+          var v = ok(value);
+          return (v && v.__hgThenable) ? v : globalThis.__makeThenable('ok', v);
+        } catch (e) {
+          if (typeof fail === 'function') {
+            try { var v2 = fail(e); return (v2 && v2.__hgThenable) ? v2 : globalThis.__makeThenable('ok', v2); }
+            catch (e2) { return globalThis.__makeThenable('err', e2); }
+          }
+          return globalThis.__makeThenable('err', e);
+        }
+      }
+      if (typeof fail === 'function') {
+        try { var v3 = fail(value); return (v3 && v3.__hgThenable) ? v3 : globalThis.__makeThenable('ok', v3); }
+        catch (e3) { return globalThis.__makeThenable('err', e3); }
+      }
+      return t;
+    },
+    catch: function(fail) {
+      if (state === 'err' && typeof fail === 'function') {
+        try { var v = fail(value); return (v && v.__hgThenable) ? v : globalThis.__makeThenable('ok', v); }
+        catch (e) { return globalThis.__makeThenable('err', e); }
+      }
+      return t;
+    },
+    finally: function(fn) { if (typeof fn === 'function') fn(); return t; }
+  };
+  if (state === 'ok') t.__hgValue = value; else t.__hgError = value;
+  return t;
+};
+globalThis.__hgUnwrap = function(v) {
+  var guard = 0;
+  while (v && v.__hgThenable === true && guard++ < 200) {
+    if (v.__hgState === 'err') throw v.__hgError;
+    v = v.__hgValue;
+  }
+  return v;
+};
+host.fetchAsync = function(req) { return globalThis.__makeThenable('ok', host.__fetchAsyncRaw(req)); };
+`;
+
 function injectHost(c: QuickJSContext, info: Record<string, unknown>): void {
   const host = c.newObject();
 
@@ -178,20 +236,20 @@ function injectHost(c: QuickJSContext, info: Record<string, unknown>): void {
   c.setProp(auth, "token", c.null);
   c.setProp(host, "auth", auth);
 
-  // fetch / fetchAsync：同步网关调用，返回带 status/ok/text/headers 的对象
+  // fetch：同步网关调用，返回带 status/ok/text/headers 的对象（同步风格源用）
   const fetchFn = c.newFunction("fetch", (argH: any) => {
     const req = fromHandle(c, argH) as Record<string, any>;
-    const resp = syncFetch(req);
-    const h = toHandle(c, resp);
-    return h;
+    return toHandle(c, syncFetch(req));
   });
   c.setProp(host, "fetch", fetchFn);
-  const fetchAsyncFn = c.newFunction("fetchAsync", (argH: any) => {
+  // fetchAsync 底层同步取结果：H5 的 /hg/source/fetch 是同步 XHR，调用瞬间数据已就绪。
+  // 由 THENABLE_SHIM 把返回值包装成「同步 thenable」，支持插件 fetchAsync(...).then(...)
+  // 回调链，避开 quickjs-emscripten 没有 executePendingJobs 的限制。
+  const fetchAsyncRawFn = c.newFunction("__fetchAsyncRaw", (argH: any) => {
     const req = fromHandle(c, argH) as Record<string, any>;
-    const resp = syncFetch(req);
-    return toHandle(c, resp);
+    return toHandle(c, syncFetch(req));
   });
-  c.setProp(host, "fetchAsync", fetchAsyncFn);
+  c.setProp(host, "__fetchAsyncRaw", fetchAsyncRawFn);
 
   // browserFetch：H5 无真实浏览器自动化能力，明确报错
   const browserFetchFn = c.newFunction("browserFetch", () => {
@@ -323,6 +381,14 @@ async function initPlugin(msg: InitMsg): Promise<void> {
 
   injectHost(c, msg.info);
 
+  const shimR = c.evalCode(THENABLE_SHIM, "thenable-shim.js");
+  if (shimR.error) {
+    const err = c.dump(shimR.error);
+    shimR.error.dispose();
+    throw new Error(`Promise shim 注入失败: ${JSON.stringify(err)}`);
+  }
+  shimR.value.dispose();
+
   const moduleObj = c.newObject();
   const exportsObj = c.newObject();
   c.setProp(moduleObj, "exports", exportsObj);
@@ -365,32 +431,58 @@ function invokePlugin(msg: InvokeMsg): void {
   }
   const c = ctx;
   try {
-    const exportsObj = c.getProp(moduleHandle, "exports");
-    const fn = c.getProp(exportsObj, msg.method);
-    if (c.typeof(fn) !== "function") {
-      fn.dispose();
-      exportsObj.dispose();
-      self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: `__SOURCE_METHOD_NOT_FOUND__:${msg.method}` });
-      return;
-    }
-    // 对齐上游 INVOKE_SCRIPT_JS: fn.call(src, arg, globalThis.host)：
-    // this 必须是 exports 对象，且 host 作为第二个参数传入。之前 this=undefined、
-    // 只传一个参数，第三方源定义 home(req, host) 时会拿到 undefined → "not a function"。
+    // 参数挂到 global 后在 QuickJS 内直接调用：native c.callFunction 触发插件内
+    // fetchAsync(...).then(...) 时会走 native 函数桥接并抛 "not a function"（已用真实
+    // 肉视频源码对比验证：native 调用必失败，eval 调用正常）。同时用 __hgUnwrap
+    // 把同步 thenable 展平成真实数据再回传主线程。
     const argH = toHandle(c, msg.args || {});
-    const hostH = c.getProp(c.global, "host");
-    const result = c.callFunction(fn, exportsObj, argH, hostH);
+    c.setProp(c.global, "__hgArg", argH);
     argH.dispose();
-    hostH.dispose();
-    fn.dispose();
-    exportsObj.dispose();
-    if (result.error) {
-      const err = c.dump(result.error);
-      result.error.dispose();
+
+    const callR = c.evalCode(`
+      (function(){
+        delete globalThis.__hgErr;
+        delete globalThis.__hgResult;
+        var m = module.exports;
+        var fn = m[${JSON.stringify(msg.method)}];
+        if (typeof fn !== 'function') {
+          globalThis.__hgErr = ${JSON.stringify("__SOURCE_METHOD_NOT_FOUND__:" + msg.method)};
+          return;
+        }
+        try {
+          // 对齐上游 INVOKE_SCRIPT_JS: fn.call(src, arg, globalThis.host)
+          var r = fn.call(m, globalThis.__hgArg, host);
+          globalThis.__hgResult = (typeof globalThis.__hgUnwrap === 'function')
+            ? globalThis.__hgUnwrap(r) : r;
+        } catch (e) {
+          globalThis.__hgErr = String((e && (e.stack || e.message)) || e);
+        }
+      })()
+    `, "invoke.js");
+    if (callR.error) {
+      const err = c.dump(callR.error);
+      callR.error.dispose();
       self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: JSON.stringify(err) });
       return;
     }
-    const value = fromHandle(c, result.value);
-    result.value.dispose();
+    callR.value.dispose();
+
+    const errH = c.evalCode("typeof globalThis.__hgErr !== 'undefined' ? globalThis.__hgErr : null");
+    if (errH.error) {
+      const err = c.dump(errH.error);
+      errH.error.dispose();
+      self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: JSON.stringify(err) });
+      return;
+    }
+    const errStr = c.dump(errH.value);
+    errH.value.dispose();
+    if (errStr !== null && errStr !== undefined) {
+      self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: String(errStr) });
+      return;
+    }
+    const resultH = c.getProp(c.global, "__hgResult");
+    const value = fromHandle(c, resultH);
+    resultH.dispose();
     self.postMessage({ type: "invokeResult", id: msg.id, ok: true, value });
   } catch (err) {
     self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err) });
