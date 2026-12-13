@@ -455,7 +455,9 @@ function invokePlugin(msg: InvokeMsg): void {
           globalThis.__hgResult = (typeof globalThis.__hgUnwrap === 'function')
             ? globalThis.__hgUnwrap(r) : r;
         } catch (e) {
-          globalThis.__hgErr = String((e && (e.stack || e.message)) || e);
+          // message 必须在前：UI 只显示首行，只看 stack 会丢掉「HTTP 502」这类关键状态
+          globalThis.__hgErr = ((e && e.message) ? String(e.message) + " @ " : "")
+            + String((e && e.stack) || e || "");
         }
       })()
     `, "invoke.js");
