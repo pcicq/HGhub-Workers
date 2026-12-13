@@ -103,6 +103,20 @@ const BOOTSTRAP = String.raw`
       headers: data.headers || {},
     };
   }
+  // 同步加密：ECDH/AES-GCM 在 Worker 内用纯 JS 计算（Web Crypto 异步满足不了插件的同步读取）。
+  // 同源 XHR 保持阻塞契约；私钥只留 Worker，浏览器只拿 handle 与派生结果。
+  function syncCrypto(req) {
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/hg/source/crypto", false);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.send(JSON.stringify(req));
+    var data = {};
+    try { data = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
+    if (xhr.status < 200 || xhr.status >= 300 || data.error) {
+      throw new Error(data.error || ("加密服务 HTTP " + xhr.status));
+    }
+    return data.result || {};
+  }
   // 同步随机数：部分源用 host.crypto.randomBytes(n).b64url 生成设备指纹，同样不能走异步 postMessage
   function randomBytes(n) {
     var arr = new Uint8Array(n || 16);
@@ -123,6 +137,31 @@ const BOOTSTRAP = String.raw`
       md5Hex: sha256Hex,   // 少见，退回稳定哈希避免崩溃
       sha1Hex: sha256Hex,
       randomBytes: randomBytes,
+      // 对齐上游 runtime.rs 的 base64 契约（base64Encode→{b64,b64url}，base64Decode→text）
+      base64Encode: function (text) {
+        var bytes = new TextEncoder().encode(String(text == null ? "" : text));
+        var bin = "";
+        for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        var b64 = btoa(bin);
+        return { b64: b64, b64url: b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") };
+      },
+      base64Decode: function (b64) {
+        return syncCrypto({ op: "base64Decode", b64: String(b64 == null ? "" : b64) }).text;
+      },
+      // 一次性 ECDH + HKDF-SHA256，返回标准 Base64 的 32 字节 key 数组
+      ecdhP256Create: function () { return syncCrypto({ op: "ecdhP256Create" }); },
+      ecdhP256Derive: function (handle, peerPubB64Url, saltB64Url, infos) {
+        return syncCrypto({
+          op: "ecdhP256Derive", handle: handle, peerPubB64Url: peerPubB64Url,
+          saltB64Url: saltB64Url, infos: infos,
+        }).keysB64;
+      },
+      aes256GcmEncrypt: function (opts) {
+        return syncCrypto(Object.assign({}, opts, { op: "aes256GcmEncrypt" }));
+      },
+      aes256GcmDecrypt: function (opts) {
+        return syncCrypto(Object.assign({}, opts, { op: "aes256GcmDecrypt" }));
+      },
     },
     storage: {
       // 插件同步读取缓存（JSON.parse(host.storage.get(k) || "{}")），必须在 iframe 内同步命中；

@@ -10,6 +10,7 @@ import {
 import { createRpcContext, dispatchRpc, type Args } from "./rpc";
 import { handleMedia, type CacheContext, type MediaRoute } from "./media";
 import { fetchSourcePackage, proxySourceFetch } from "./source-hub";
+import { handleSourceCrypto } from "./source-crypto";
 
 // 对外暴露平台适配契约：其它 WinterTC 运行时用 createEnv() 构造 env 后复用 default.fetch
 export { createEnv, type PlatformAdapter } from "./platform";
@@ -184,6 +185,10 @@ export default {
       // 插件 host.fetchAsync：按源包 origins 白名单代取上游
       if (path === `${MEDIA_PREFIX}/source/fetch` && request.method === "POST") {
         return proxySourceFetch(request);
+      }
+      // 插件 host.crypto：ECDH/AES-GCM 等同步契约计算（私钥不出 Worker）
+      if (path === `${MEDIA_PREFIX}/source/crypto` && request.method === "POST") {
+        return handleSourceCrypto(request);
       }
       const route = path.slice(MEDIA_PREFIX.length + 1) as MediaRoute;
       if ((route === "img" || route === "hls" || route === "seg") && request.method === "GET") {
