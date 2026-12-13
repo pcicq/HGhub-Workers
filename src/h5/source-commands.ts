@@ -157,7 +157,12 @@ export const sourceCommands: Record<string, (args: Record<string, any>) => Promi
     return snapshot();
   },
 
-  /** 预演导入：返回预览信息，不写入 */
+  /**
+   * 一步式导入：H5 不支持分步预览，UI（SourceImportPrompt / SourceOnboarding /
+   * TvQrSyncModal / SourceManager）都用本命令完成「解析即安装」。
+   * 必须真正写入 store，否则 UI 收到 kind=imported 弹成功提示，但列表重新读取时
+   * 从 localStorage 拿不到新源，表现为「导入成功却不显示」。
+   */
   async source_resolve_import(args) {
     const input = typeof args.input === "string" ? args.input : "";
     const pkg = /^https?:\/\//i.test(input) || /^hghubx/i.test(input)
@@ -168,19 +173,11 @@ export const sourceCommands: Record<string, (args: Record<string, any>) => Promi
           if (!validatePackage(v)) throw new Error("不是合法的视频源包");
           return { ...v, importedAt: Date.now() };
         })();
-    const m = pkg.manifest as Record<string, any>;
-    return {
-      kind: "imported",
-      summary: {
-        id: String(m.id), name: String(m.name), version: String(m.version || "1.0.0"),
-        description: String(m.description || ""), author: String(m.author || ""),
-        apiVersion: String(m.apiVersion || "1"), runtimeKind: String(m.runtime?.kind || "quickjs"),
-        origins: Array.isArray(m.network?.origins) ? m.network.origins : [],
-        capabilities: m.capabilities ?? {}, updateUrls: [],
-        signature: m.signature ?? { status: "self_signed", keyId: "", fingerprint: "" },
-        installedAt: Date.now(), active: false,
-      },
-    };
+    sourceStore.add(pkg);
+    if (args.activate !== false) sourceStore.setActiveId(String(pkg.manifest.id));
+    const stored = sourceStore.get(String(pkg.manifest.id));
+    if (!stored) throw new Error("源包写入失败");
+    return { kind: "imported", summary: toInstalledSummary(stored) };
   },
 
   async source_activate(args) {
