@@ -105,6 +105,25 @@ if (isH5) void probeH5().catch((error: unknown) => showH5Error(String(error)));
   return s;
 });
 
+/* 4c. H5 一键导入：站点用 hghubx:// scheme，浏览器无法直接唤起；
+ *     用 ?import=<url> 查询参数把链接喂给上游 deep-link 流程。 */
+edit("src/main.tsx", (s) => {
+  if (s.includes("__HG_DEEP_LINK__")) return s;
+  const deepLink = `
+/* H5 入口把 ?import= 查询参数转成上游 deep-link，复用站点的一键导入链路 */
+if (typeof window !== "undefined") {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("import") || params.get("hghubx");
+    if (raw && !window.__HG_DEEP_LINK__) window.__HG_DEEP_LINK__ = raw.trim();
+  } catch { /* 忽略非法 URL */ }
+}
+`;
+  const anchor = "const loadAcceptedApp = () => import(\"./app/AcceptedApp\");";
+  if (s.includes(anchor)) s = s.replace(anchor, deepLink + "\n" + anchor);
+  return s;
+});
+
 /* 5. i18n 语言包：上游 packs.ts 从 src/shared/i18n/ 相对引用 ../../../i18n/packs/*.json，
  *    该目录在 src/ 外，同步脚本搬不到，单独从 tag 取。 */
 for (const name of ["zh-CN.json", "zh-TW.json", "en.json", "th.json"]) {

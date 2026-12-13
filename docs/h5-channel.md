@@ -13,6 +13,8 @@
        → /hg/hls?u=                         m3u8，所有 URI 改写成 /hg/seg?u=
        → /hg/seg?u=                         分片 / 密钥 / 子清单，支持 Range
        → /hg/health                         能力探针（前端启动前校验 channel/api 标记）
+       → /hg/source?url=                    源广场源包 JSON 同源中转（只放行 hub.zxsos.codes/s/*.json，≤256KB）
+       → /hg/source/fetch  POST             插件 fetchAsync 代理（按源包 origins 白名单 + SSRF 防护）
 ```
 
 上游地址、接口路径、token 都留在 Worker 侧；浏览器只接触同源 `/hg/*`。会话 token 存在 `HttpOnly` + `Secure` + `SameSite=Lax` 的加密 Cookie 里，前端不接触凭据。
@@ -28,7 +30,11 @@
 | `workers/src/lines.ts` | 地址发布页解析（字面量数组词法器）、可信镜像集合、自动选线候选 |
 | `workers/src/media.ts` | 封面解密、m3u8 改写、Range 透传、边缘缓存 |
 | `workers/src/config.ts` | 常量；版本直接取根 `package.json` |
+| `workers/src/source-hub.ts` | 源广场源包中转与插件 fetch 代理：导入链接解析、域名/路径白名单、体积限制、SSRF 防护 |
 | `workers/src/platform.ts` | `PlatformAdapter` / `createEnv()`，把平台差异收敛为配置读取与静态资源获取 |
+| `src/h5/source-store.ts` | 浏览器端源包存储（localStorage）：安装列表、激活 id、包结构校验 |
+| `src/h5/source-sandbox.ts` | 插件 iframe 沙箱（`allow-scripts` 无 `allow-same-origin`）+ postMessage RPC，同步 SHA-256 与同步 storage 内存快照 |
+| `src/h5/source-commands.ts` | `source_*` 命令实现：一键导入 / 预演 / 激活 / 测试 / 业务层插件调用 |
 | `workers/tsconfig.json` | Worker 独立类型检查（不引入 CF 类型依赖） |
 | `workers/.dev.vars.example` | 本地口令模板，复制为 `.dev.vars`（已忽略） |
 | `src/transport.ts` | 前端传输层：Tauri 走原生 `invoke`，H5 走 `/hg/rpc` + 能力探针 |
@@ -108,6 +114,8 @@ corepack pnpm h5:deploy
 | 严格安全模式 | 固定开启 | 服务端强制，不提供关闭入口 |
 | 网络诊断 / 播放诊断日志落盘 / 清理缓存 | 降级为空操作 | 浏览器无应用数据目录；缓存由 TTL 控制 |
 | 桌面标题栏 / 窗口缩放 / 屏幕方向 / 退出应用 | 不适用 | 使用无壳网页布局 |
+| 第三方视频源（源广场一键导入） | 支持 | `hghubx://import?url=...` 或网页 `?import=` / `?hghubx=` deep link；源包在浏览器 iframe 沙箱执行，网络经 Worker 按 `manifest.network.origins` 白名单代理；纯 `browserFetch`（浏览器过检）模式源不支持，需换 HTTP 模式源 |
+| 源广场 18+ 内容 | 可见 | 源广场含成人内容源，导入后正常展示；仅限个人学习自用，禁止传播（见顶部警示） |
 
 ## 媒体链路：与桌面端 `media.rs` 的对照
 
@@ -132,6 +140,7 @@ corepack pnpm h5:deploy
 ## 风险
 
 - **【高风险】合规**：见顶部警示。公开、无口令、商业或面向中国大陆提供传播服务都超出本仓库允许范围。若无法确保，请不要部署，或改用本机 `wrangler dev` 自用。
+- **【高风险】第三方源与 18+ 内容**：源广场源包由第三方作者提供，代码在浏览器 iframe 沙箱（`allow-scripts`、无 `allow-same-origin`）执行，主线程只代理 network / storage / DOM 查询；沙箱拿不到会话 Cookie、主线程 DOM 与同源 localStorage。网络仅放行源包 `manifest.network.origins`，并经 `parseTarget` SSRF 防护与 2MB 响应上限。源广场含成人内容源，导入后正常展示——仅限个人学习自用，禁止在中国大陆下载、复制、分享、传播，禁止商业用途。
 - **【高风险】上游压力与费用**：所有 API、封面、m3u8、分片都经 Worker 转发，产生 Workers 请求数与带宽成本，也受运行时 CPU/内存/子请求限制。README「不要给上游增加压力」「不要改小或关掉缓存」在这里同样适用；`/img` 走边缘 Cache API，`/seg` 给浏览器 `public, max-age=3600` 由浏览器复用（流式分片不进 Cache API，原因见上一节），`/hls` 保持 `no-store`（与 Tauri 侧一致）。
 - **【中风险】共享口令**：`H5_ACCESS_KEY` 是单口令，不是按用户身份鉴权；任何拿到口令的人都能访问。Cookie 有效期 30 天，轮换密钥即可全部失效。公开部署建议叠加 Cloudflare Access / WAF 来源 IP 限制。
 - **【中风险】媒体目标只拦私网**：`/hg/seg` 允许任意公网 HTTP(S) 目标（已拦本机、内网、保留地址、内部协议主机名，且逐跳校验重定向）。若站点可公开访问，可能被当作通用代理，建议加来源限制。

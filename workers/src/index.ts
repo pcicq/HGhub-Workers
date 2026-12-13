@@ -9,6 +9,7 @@ import {
 } from "./policy";
 import { createRpcContext, dispatchRpc, type Args } from "./rpc";
 import { handleMedia, type CacheContext, type MediaRoute } from "./media";
+import { fetchSourcePackage, proxySourceFetch } from "./source-hub";
 
 // 对外暴露平台适配契约：其它 WinterTC 运行时用 createEnv() 构造 env 后复用 default.fetch
 export { createEnv, type PlatformAdapter } from "./platform";
@@ -176,6 +177,14 @@ export default {
         return json({ error: "请求来源不允许" }, 403);
       }
       if (path === `${MEDIA_PREFIX}/rpc` && request.method === "POST") return rpc(request, env);
+      // 源广场导入：代取第三方源包 JSON（域名白名单 + 体积/结构校验）
+      if (path === `${MEDIA_PREFIX}/source` && request.method === "GET") {
+        return fetchSourcePackage(url.searchParams.get("url") ?? "");
+      }
+      // 插件 host.fetchAsync：按源包 origins 白名单代取上游
+      if (path === `${MEDIA_PREFIX}/source/fetch` && request.method === "POST") {
+        return proxySourceFetch(request);
+      }
       const route = path.slice(MEDIA_PREFIX.length + 1) as MediaRoute;
       if ((route === "img" || route === "hls" || route === "seg") && request.method === "GET") {
         const base = (await createRpcContext(request, env)).base;

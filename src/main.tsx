@@ -32,6 +32,16 @@ function showH5Error(message: string) {
 }
 if (isH5) void probeH5().catch((error: unknown) => showH5Error(String(error)));
 
+
+/* H5 入口把 ?import= 查询参数转成上游 deep-link，复用站点的一键导入链路 */
+if (typeof window !== "undefined") {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get("import") || params.get("hghubx");
+    if (raw && !window.__HG_DEEP_LINK__) window.__HG_DEEP_LINK__ = raw.trim();
+  } catch { /* 忽略非法 URL */ }
+}
+
 const loadAcceptedApp = () => import("./app/AcceptedApp");
 const AcceptedApp = lazy(loadAcceptedApp);
 

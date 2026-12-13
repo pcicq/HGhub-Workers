@@ -1,0 +1,204 @@
+/**
+ * H5 视频源命令实现：把 source_* RPC 接到浏览器端插件存储与沙箱。
+ * 由 transport.LOCAL_COMMANDS 调用，返回 Promise（invokeCompat 是 async，会自动展开）。
+ */
+import { createSandbox, type SourceSandbox } from "./source-sandbox";
+import { sourceStore, toInstalledSummary, validatePackage, type H5SourcePackage } from "./source-store";
+
+const H5_MEDIA = "/hg";
+
+/** 与 Worker 端同一套解析规则：只接受源广场导入链接 / JSON 地址 */
+function parseSourceImportUrl(raw: string): string | null {
+  let value = raw.trim();
+  if (!value) return null;
+  const scheme = /^hghubx(?:-src)?:\/\//i.exec(value);
+  if (scheme) {
+    try {
+      const u = new URL(value);
+      value = u.searchParams.get("url") ?? value.slice(scheme[0].length);
+    } catch { return null; }
+  }
+  try {
+    const u = new URL(value);
+    if (u.protocol !== "https:" || u.origin !== "https://hub.zxsos.codes") return null;
+    if (!/^\/s\/[A-Za-z0-9._-]+\.json$/.test(u.pathname)) return null;
+    return u.toString();
+  } catch { return null; }
+}
+
+/** 沙箱实例缓存：同一源只初始化一次 */
+const sandboxes = new Map<string, Promise<SourceSandbox>>();
+
+function getSandbox(pkg: H5SourcePackage): Promise<SourceSandbox> {
+  const id = String(pkg.manifest.id);
+  let p = sandboxes.get(id);
+  if (!p) {
+    p = createSandbox(pkg).catch((err) => {
+      sandboxes.delete(id);
+      throw err;
+    });
+    sandboxes.set(id, p);
+  }
+  return p;
+}
+
+function snapshot() {
+  return {
+    activeSourceId: sourceStore.getActiveId(),
+    allowUntrusted: true, // H5 沙箱已隔离，允许自签名源
+    sources: sourceStore.list().map(toInstalledSummary),
+  };
+}
+
+/** 从源广场 URL 拉取并校验源包 */
+export async function fetchPackage(url: string): Promise<H5SourcePackage> {
+  const parsed = parseSourceImportUrl(url);
+  if (!parsed) throw new Error("不是合法的源广场导入地址（支持 hghubx://import?url=... 或 hub.zxsos.codes/s/*.json）");
+  const res = await fetch(`${H5_MEDIA}/source?url=${encodeURIComponent(parsed)}`, {
+    credentials: "same-origin",
+  });
+  const data = await res.json().catch(() => ({})) as Record<string, unknown>;
+  if (!res.ok) throw new Error(String(data.error || `HTTP ${res.status}`));
+  if (!validatePackage(data)) throw new Error("源包结构不合法（需要 schemaVersion/manifest/code）");
+  return { ...data, importedAt: Date.now() };
+}
+
+export const sourceCommands: Record<string, (args: Record<string, any>) => Promise<unknown>> = {
+  async source_state() {
+    return snapshot();
+  },
+
+  /** 导入源包：input 是 JSON 字符串或 hghubx://import 链接 */
+  async source_import(args) {
+    const input = typeof args.input === "string" ? args.input : "";
+    let pkg: H5SourcePackage;
+    if (/^https?:\/\//i.test(input) || /^hghubx/i.test(input)) {
+      pkg = await fetchPackage(input);
+    } else {
+      let value: unknown;
+      try { value = JSON.parse(input); } catch { throw new Error("导入内容不是合法 JSON"); }
+      if (!validatePackage(value)) throw new Error("不是合法的 HGhubX 视频源包");
+      pkg = { ...value, importedAt: Date.now() };
+    }
+    sourceStore.add(pkg);
+    if (args.activate !== false) sourceStore.setActiveId(String(pkg.manifest.id));
+    return snapshot();
+  },
+
+  /** 预演导入：返回预览信息，不写入 */
+  async source_resolve_import(args) {
+    const input = typeof args.input === "string" ? args.input : "";
+    const pkg = /^https?:\/\//i.test(input) || /^hghubx/i.test(input)
+      ? await fetchPackage(input)
+      : (() => {
+          let v: unknown;
+          try { v = JSON.parse(input); } catch { throw new Error("导入内容不是合法 JSON"); }
+          if (!validatePackage(v)) throw new Error("不是合法的视频源包");
+          return { ...v, importedAt: Date.now() };
+        })();
+    const m = pkg.manifest as Record<string, any>;
+    return {
+      kind: "imported",
+      summary: {
+        id: String(m.id), name: String(m.name), version: String(m.version || "1.0.0"),
+        description: String(m.description || ""), author: String(m.author || ""),
+        apiVersion: String(m.apiVersion || "1"), runtimeKind: String(m.runtime?.kind || "quickjs"),
+        origins: Array.isArray(m.network?.origins) ? m.network.origins : [],
+        capabilities: m.capabilities ?? {}, updateUrls: [],
+        signature: m.signature ?? { status: "self_signed", keyId: "", fingerprint: "" },
+        installedAt: Date.now(), active: false,
+      },
+    };
+  },
+
+  async source_activate(args) {
+    const id = String(args.id ?? "");
+    if (!sourceStore.get(id)) throw new Error("源不存在");
+    sourceStore.setActiveId(id);
+    return snapshot();
+  },
+
+  async source_remove(args) {
+    const id = String(args.id ?? "");
+    sandboxes.get(id)?.then((s) => s.destroy()).catch(() => {});
+    sandboxes.delete(id);
+    sourceStore.remove(id);
+    return snapshot();
+  },
+
+  async source_remove_many(args) {
+    const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
+    for (const id of ids) {
+      sandboxes.get(id)?.then((s) => s.destroy()).catch(() => {});
+      sandboxes.delete(id);
+      sourceStore.remove(id);
+    }
+    return snapshot();
+  },
+
+  /** 测试源：调插件 init()，再调 home(page=1) 看能否返回条目 */
+  async source_test(args) {
+    const id = String(args.id ?? "");
+    const pkg = sourceStore.get(id);
+    if (!pkg) throw new Error("源不存在");
+    const started = Date.now();
+    try {
+      const sandbox = await getSandbox(pkg);
+      await sandbox.invoke("init", {});
+      const res = await sandbox.invoke<{ items?: unknown[] }>("home", { page: 1, size: 1 });
+      const items = Array.isArray(res?.items) ? res.items : [];
+      return {
+        ok: true, ms: Date.now() - started, method: "home", itemCount: items.length,
+        sampleTitle: null, error: null,
+      };
+    } catch (error) {
+      return {
+        ok: false, ms: Date.now() - started, method: "home", itemCount: 0,
+        sampleTitle: null, error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  },
+
+  async source_check_update() {
+    return { updated: false, fromVersion: "", toVersion: "", summary: null };
+  },
+
+  async source_rollback() {
+    throw new Error("H5 渠道不支持版本回滚（仅保留当前导入版本）");
+  },
+
+  async source_set_allow_untrusted(args) {
+    // H5 沙箱已隔离，固定允许自签名源；接受参数但不改变行为
+    return snapshot();
+  },
+
+  async source_create_share_link() {
+    throw new Error("H5 渠道不支持生成分享链接，请从源广场复制一键导入链接");
+  },
+
+  async source_cookie_list_all() {
+    return [];
+  },
+
+  async source_cookie_status() {
+    return { cookieCount: 0, manualCount: 0, clearanceCount: 0, hasClearance: false, hasLearnedUa: false, preferBrowser: false, updatedAt: null, origins: [] };
+  },
+
+  async source_take_deep_link() {
+    return null;
+  },
+
+  async source_lan_push_status() {
+    return { active: false };
+  },
+};
+
+/** 供业务层调用插件（home/search/detail/playback 等） */
+export async function invokeSource(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  const id = sourceStore.getActiveId();
+  if (!id) throw new Error("尚未导入并激活视频源");
+  const pkg = sourceStore.get(id);
+  if (!pkg) throw new Error("已激活的视频源不存在");
+  const sandbox = await getSandbox(pkg);
+  return sandbox.invoke(method, args);
+}

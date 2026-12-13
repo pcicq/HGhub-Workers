@@ -1,3 +1,5 @@
+import { sourceCommands } from "./h5/source-commands";
+
 /**
  * 渠道判断走运行时：同一份 dist 既被 Tauri 打包（frontendDist），也被 Workers 托管（assets），
  * 不能用构建期常量区分。Tauri WebView 注入 __TAURI_INTERNALS__，浏览器没有。
@@ -51,32 +53,31 @@ export const LOCAL_COMMANDS: Record<string, (args: Record<string, unknown>) => u
   "i18n_read_pack": () => { throw "H5 渠道不支持社区语言包（仅内置简体/繁体/英文）"; },
   "i18n_download_pack": () => { throw "H5 渠道不支持下载社区语言包"; },
   "i18n_remove_pack": () => { throw "H5 渠道不支持社区语言包管理"; },
-  // 视频源插件体系：H5/Workers 无 QuickJS 沙箱与插件存储，整体走空状态降级。
-  // 实际可用的视频源由 line_* 固定线路提供；此处仅保证 UI 不崩、明确提示不支持。
-  "source_state": () => ({ activeSourceId: null, allowUntrusted: false, sources: [] }),
-  "source_cookie_list_all": () => [],
-  "source_cookie_status": () => ({ cookieCount: 0, manualCount: 0, clearanceCount: 0, hasClearance: false, hasLearnedUa: false, preferBrowser: false, updatedAt: null, origins: [] }),
-  "source_take_deep_link": () => null,
-  "source_lan_push_status": () => ({ active: false }),
-  // 写操作 / 需要插件执行环境的命令：明确抛错，前端均有 catch，不会静默失效。
-  "source_activate": () => { throw "H5 渠道不支持视频源插件（请使用线路选择）"; },
-  "source_import": () => { throw "H5 渠道不支持导入视频源插件"; },
-  "source_resolve_import": () => { throw "H5 渠道不支持导入视频源插件"; },
-  "source_preview_import": () => { throw "H5 渠道不支持预览视频源插件"; },
-  "source_commit_preview": () => { throw "H5 渠道不支持视频源插件"; },
-  "source_discard_preview": () => { throw "H5 渠道不支持视频源插件"; },
-  "source_resolve_file_import": () => { throw "H5 渠道不支持文件导入视频源"; },
-  "source_ack_file_import": () => { throw "H5 渠道不支持文件导入视频源"; },
-  "source_peek_file_import": () => { throw "H5 渠道不支持文件导入视频源"; },
-  "source_import_subscription": () => { throw "H5 渠道不支持订阅导入"; },
-  "source_probe_subscription": () => { throw "H5 渠道不支持订阅探测"; },
-  "source_remove": () => { throw "H5 渠道不支持视频源插件"; },
-  "source_remove_many": () => { throw "H5 渠道不支持视频源插件"; },
-  "source_rollback": () => { throw "H5 渠道不支持视频源插件"; },
-  "source_set_allow_untrusted": () => { throw "H5 渠道不支持视频源插件"; },
-  "source_create_share_link": () => { throw "H5 渠道不支持视频源分享链接"; },
-  "source_check_update": () => { throw "H5 渠道不支持视频源插件更新"; },
-  "source_test": () => { throw "H5 渠道不支持视频源插件测试"; },
+  // 视频源插件体系：浏览器端 iframe 沙箱 + localStorage 存储，真实可用
+  "source_state": (a) => sourceCommands.source_state(a),
+  "source_import": (a) => sourceCommands.source_import(a),
+  "source_resolve_import": (a) => sourceCommands.source_resolve_import(a),
+  "source_activate": (a) => sourceCommands.source_activate(a),
+  "source_remove": (a) => sourceCommands.source_remove(a),
+  "source_remove_many": (a) => sourceCommands.source_remove_many(a),
+  "source_test": (a) => sourceCommands.source_test(a),
+  "source_check_update": (a) => sourceCommands.source_check_update(a),
+  "source_rollback": (a) => sourceCommands.source_rollback(a),
+  "source_set_allow_untrusted": (a) => sourceCommands.source_set_allow_untrusted(a),
+  "source_create_share_link": (a) => sourceCommands.source_create_share_link(a),
+  "source_cookie_list_all": (a) => sourceCommands.source_cookie_list_all(a),
+  "source_cookie_status": (a) => sourceCommands.source_cookie_status(a),
+  "source_take_deep_link": (a) => sourceCommands.source_take_deep_link(a),
+  "source_lan_push_status": (a) => sourceCommands.source_lan_push_status(a),
+  // 以下为桌面专属能力：H5 沙箱无对应宿主，明确抛错，前端均有 catch。
+  "source_preview_import": () => { throw "H5 渠道请用「导入」直接安装，不支持分步预览"; },
+  "source_commit_preview": () => { throw "H5 渠道不支持分步预览提交"; },
+  "source_discard_preview": () => { throw "H5 渠道不支持分步预览"; },
+  "source_resolve_file_import": () => { throw "H5 渠道请用导入链接，不支持本地文件导入"; },
+  "source_ack_file_import": () => { throw "H5 渠道不支持本地文件导入"; },
+  "source_peek_file_import": () => { throw "H5 渠道不支持本地文件导入"; },
+  "source_import_subscription": () => { throw "H5 渠道暂不支持订阅批量导入，请逐个使用一键导入链接"; },
+  "source_probe_subscription": () => { throw "H5 渠道暂不支持订阅探测"; },
   "source_import_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },
   "source_clear_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },
   "source_clear_all_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },
