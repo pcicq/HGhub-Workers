@@ -182,13 +182,46 @@ function injectHost(c: QuickJSContext, info: Record<string, unknown>): void {
   };
   defSync("sha256Hex", (s) => sha256Hex(String(s ?? "")));
   defSync("md5Hex", (s) => md5Hex(String(s ?? "")));
-  defSync("sha1Hex", (s) => sha256Hex(String(s ?? "")));
-  defSync("randomBytes", (n) => randomBytes(Number(n) || 16));
+  defSync("sha1Hex", (s) => (runCrypto({ op: "sha1Hex", text: String(s ?? "") }) as any).hex);
+  defSync("sha384Hex", (s) => (runCrypto({ op: "sha384Hex", text: String(s ?? "") }) as any).hex);
+  defSync("sha512Hex", (s) => (runCrypto({ op: "sha512Hex", text: String(s ?? "") }) as any).hex);
+  defSync("randomBytes", (n) => runCrypto({ op: "randomBytes", len: Number(n) || 16 }));
   defSync("base64Encode", (s) => base64Encode(String(s ?? "")));
   // SDK 契约（sdk/source-plugin/v1/index.d.ts）：base64Decode 直接返回解码后的 UTF-8 字符串。
   // 旧 iframe 沙箱也是取 .text 后回传；这里必须一致，否则黄果源 JSON.parse(dec.plaintextUtf8)
   // 之后的 host.crypto.base64Decode(inner.body) 会拿到对象，整条播放链崩溃。
   defSync("base64Decode", (s) => base64Decode(String(s ?? "")));
+  /** 对象参数 op：对齐上游 raw.crypto(assign({}, opts, {op})) */
+  const opOpts = (name: string) => defSync(name, (opts) =>
+    runCrypto({ ...((opts && typeof opts === "object" ? opts : {}) as object), op: name }));
+  /** 位置参数 op：对齐上游 cryptoBytes(name, String(arg))，返回 runCrypto 的整对象 */
+  const opArg = (name: string, field: string) => defSync(name, (v) => runCrypto({ [field]: v, op: name }));
+  /** 位置参数 op + 从结果对象取单字段：SDK 里这些返回 string / Uint8Array，不是对象。 */
+  const opArgField = (name: string, field: string, resultField: string) =>
+    defSync(name, (v) => (runCrypto({ [field]: v, op: name }) as any)[resultField]);
+  // SDK: base64DecodeBytes/hexDecodeBytes/utf8ToBytes 返回 Uint8Array（QuickJS 用 number[] 承载，
+  // 长度与下标访问与 Uint8Array 一致）；hexEncodeBytes/bytesToUtf8/base64ToHex/utf8ToHex/hexToUtf8
+  // 返回 string；hashHex 返回 hex string。形状不对会让插件 .slice/.length 报 "not a function"。
+  const opOptsField = (name: string, field: string) => defSync(name, (opts) =>
+    (runCrypto({ ...((opts && typeof opts === "object" ? opts : {}) as object), op: name }) as any)[field]);
+  opArgField("base64DecodeBytes", "b64", "bytes");
+  opArgField("hexDecodeBytes", "hex", "bytes");
+  opArgField("utf8ToBytes", "text", "bytes");
+  opOpts("base64EncodeBytes");
+  opOptsField("hexEncodeBytes", "hex");
+  opOptsField("bytesToUtf8", "text");
+  opArgField("base64ToHex", "b64", "hex");
+  opArg("hexToBase64", "hex");
+  opArgField("utf8ToHex", "text", "hex");
+  opArgField("hexToUtf8", "hex", "text");
+  opOpts("hash");
+  defSync("hashHex", (alg, data) => {
+    const out = typeof data === "string"
+      ? runCrypto({ op: "hashHex", alg, text: data })
+      : runCrypto({ ...((data && typeof data === "object" ? data : {}) as object), op: "hashHex", alg });
+    return (out as any).hex;
+  });
+  for (const name of ["hmac", "hmacSha256", "hmacSha1", "hmacSha512", "hmacMd5", "pbkdf2", "hkdf"]) opOpts(name);
   defSync("ecdhP256Create", () => runCrypto({ op: "ecdhP256Create" }));
   // ecdhP256Derive 返回 string[]（不是 {keysB64}）。runCrypto 内部用 {keysB64} 传递，
   // 与 worker HTTP 端点保持一致；注入插件时必须拆包成数组，黄果源用
@@ -197,8 +230,20 @@ function injectHost(c: QuickJSContext, info: Record<string, unknown>): void {
     const out = runCrypto({ op: "ecdhP256Derive", handle, peerPubB64Url, saltB64Url, infos });
     return (out as { keysB64: string[] }).keysB64;
   });
-  defSync("aes256GcmEncrypt", (opts) => runCrypto({ ...(opts as object), op: "aes256GcmEncrypt" }));
-  defSync("aes256GcmDecrypt", (opts) => runCrypto({ ...(opts as object), op: "aes256GcmDecrypt" }));
+  for (const name of [
+    "aes256GcmEncrypt", "aes256GcmDecrypt", "aesGcmEncrypt", "aesGcmDecrypt",
+    "aesCbcEncrypt", "aesCbcDecrypt", "aesEcbEncrypt", "aesEcbDecrypt",
+    "aesCtrEncrypt", "aesCtrDecrypt",
+  ]) opOpts(name);
+  // 压缩类在浏览器同步环境无可用实现；注入明确报错函数，避免插件拿到 undefined
+  // 时只报 "not a function" 而无法定位缺哪个方法。
+  for (const name of [
+    "gzipCompress", "gzip", "gzipDecompress", "gunzip", "zlibDeflate", "zlibInflate",
+    "deflateRaw", "inflateRaw",
+  ]) {
+    const f = c.newFunction(name, () => { throw new Error(`H5 运行时暂不支持 crypto.${name}`); });
+    c.setProp(crypto, name, f);
+  }
   c.setProp(host, "crypto", crypto);
 
   // storage：Worker 内存 Map 同步命中，变更 postMessage 给主线程持久化
@@ -292,9 +337,14 @@ function invokePlugin(msg: InvokeMsg): void {
       self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: `__SOURCE_METHOD_NOT_FOUND__:${msg.method}` });
       return;
     }
+    // 对齐上游 INVOKE_SCRIPT_JS: fn.call(src, arg, globalThis.host)：
+    // this 必须是 exports 对象，且 host 作为第二个参数传入。之前 this=undefined、
+    // 只传一个参数，第三方源定义 home(req, host) 时会拿到 undefined → "not a function"。
     const argH = toHandle(c, msg.args || {});
-    const result = c.callFunction(fn, c.undefined, argH);
+    const hostH = c.getProp(c.global, "host");
+    const result = c.callFunction(fn, exportsObj, argH, hostH);
     argH.dispose();
+    hostH.dispose();
     fn.dispose();
     exportsObj.dispose();
     if (result.error) {

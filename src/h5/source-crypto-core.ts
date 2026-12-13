@@ -5,8 +5,11 @@
  */
 import { p256 } from "@noble/curves/nist.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { gcm } from "@noble/ciphers/aes.js";
+import { sha256, sha384, sha512 } from "@noble/hashes/sha2.js";
+import { md5, sha1 } from "@noble/hashes/legacy.js";
+import { hmac } from "@noble/hashes/hmac.js";
+import { pbkdf2 } from "@noble/hashes/pbkdf2.js";
+import { gcm, cbc, ecb, ctr } from "@noble/ciphers/aes.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -62,12 +65,68 @@ function fromHex(value: string, limit: number, label: string): Uint8Array {
 function bytesField(req: Record<string, unknown>, names: string[], limit: number): Uint8Array {
   for (const name of names) {
     const value = req[name];
+    // QuickJS 传来的字节数组会被转成 number[]；同时接受 {bytes:number[]} 形状。
+    if (Array.isArray(value)) return Uint8Array.from(value.map((n) => Number(n) & 0xff));
+    if (value && typeof value === "object" && Array.isArray((value as any).bytes)) {
+      return Uint8Array.from((value as any).bytes.map((n: unknown) => Number(n) & 0xff));
+    }
     if (typeof value !== "string" || !value) continue;
     if (name.endsWith("Utf8")) return encoder.encode(value);
     if (name.endsWith("Hex")) return fromHex(value, limit, name);
     return fromB64(value, limit, name);
   }
   return new Uint8Array(0);
+}
+
+/** 上游 crypto 返回值形状：{hex} / {b64,hex} / {b64,b64url,hex} */
+function withHex(bytes: Uint8Array, all = false): Record<string, unknown> {
+  const out: Record<string, unknown> = { hex: Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("") };
+  if (all) { out.b64 = toB64(bytes); out.b64url = toB64Url(bytes); }
+  return out;
+}
+function withB64Hex(bytes: Uint8Array): Record<string, unknown> {
+  return { b64: toB64(bytes), hex: Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("") };
+}
+function hashFn(alg: string) {
+  switch (alg.trim().toLowerCase().replace(/^sha-?/, "sha")) {
+    case "sha1": return sha1;
+    case "sha384": return sha384;
+    case "sha512": return sha512;
+    default: return sha256;
+  }
+}
+function derive(req: Record<string, unknown>): Uint8Array {
+  const data = req.text !== undefined
+    ? encoder.encode(String(req.text ?? ""))
+    : bytesField(req, ["dataUtf8", "dataB64Url", "dataB64", "dataHex"], MAX_INPUT);
+  return data;
+}
+function keyBytes(req: Record<string, unknown>): Uint8Array {
+  return bytesField(req, ["keyB64Url", "keyB64", "keyHex", "keyUtf8"], MAX_INPUT);
+}
+function ivBytes(req: Record<string, unknown>): Uint8Array {
+  return bytesField(req, ["ivB64Url", "ivB64", "ivHex", "ivUtf8"], 32);
+}
+/** AES 模式统一入口：按上游 encrypt_result_js / decrypt_result_js 形状返回。 */
+function aesMode(req: Record<string, unknown>, mode: "cbc" | "ecb" | "ctr" | "gcm"): Record<string, unknown> {
+  const key = keyBytes(req);
+  const iv = mode === "gcm"
+    ? bytesField(req, ["nonceB64", "nonceB64Url", "nonceHex", "ivB64Url", "ivB64", "ivHex"], 32)
+    : ivBytes(req);
+  const aad = mode === "gcm"
+    ? bytesField(req, ["aadB64Url", "aadB64", "aadHex", "aadUtf8"], 8192)
+    : new Uint8Array(0);
+  const cipher = mode === "cbc" ? cbc(key, iv) : mode === "ecb" ? ecb(key)
+    : mode === "ctr" ? ctr(key, iv) : gcm(key, iv, aad);
+  const decrypting = String(req.op ?? "").toLowerCase().includes("decrypt");
+  if (decrypting) {
+    const input = bytesField(req, ["ciphertextB64Url", "ciphertextB64", "ciphertextHex", "ciphertextUtf8"], MAX_INPUT + 32);
+    const plaintext = cipher.decrypt(input);
+    return { plaintextB64: toB64(plaintext), plaintextHex: withHex(plaintext).hex, plaintextUtf8: decoder.decode(plaintext) };
+  }
+  const input = bytesField(req, ["plaintextB64Url", "plaintextB64", "plaintextHex", "plaintextUtf8"], MAX_INPUT);
+  const ciphertext = cipher.encrypt(input);
+  return { ciphertextB64: toB64(ciphertext), ciphertextB64Url: toB64Url(ciphertext), ciphertextHex: withHex(ciphertext).hex };
 }
 
 function aesKey(req: Record<string, unknown>): Uint8Array {
@@ -87,9 +146,8 @@ export function sha256Hex(text: string): string {
   return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function md5Hex(_text: string): string {
-  // 上游极少用 md5 作摘要；Web 端不引入 md5 依赖，返回稳定占位避免崩溃。
-  return "";
+export function md5Hex(text: string): string {
+  return Array.from(md5(encoder.encode(text))).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function randomBytes(n: number): { b64url: string; b64: string } {
@@ -116,6 +174,80 @@ export function runCrypto(req: Record<string, unknown>): Record<string, unknown>
       return { hex: sha256Hex(String(req.text ?? "")) };
     case "md5Hex":
       return { hex: md5Hex(String(req.text ?? "")) };
+    case "sha1Hex":
+      return { hex: Array.from(sha1(encoder.encode(String(req.text ?? "")))).map((b) => b.toString(16).padStart(2, "0")).join("") };
+    case "sha384Hex":
+      return { hex: Array.from(sha384(encoder.encode(String(req.text ?? "")))).map((b) => b.toString(16).padStart(2, "0")).join("") };
+    case "sha512Hex":
+      return { hex: Array.from(sha512(encoder.encode(String(req.text ?? "")))).map((b) => b.toString(16).padStart(2, "0")).join("") };
+    case "hash":
+    case "hashHex": {
+      const out = hashFn(String(req.alg ?? "")).call(null, derive(req));
+      return String(req.op) === "hashHex" ? withHex(out) : withHex(out, true);
+    }
+    case "randomBytes": {
+      const arr = new Uint8Array(Math.max(1, Math.min(256, Number(req.len) || 16)));
+      crypto.getRandomValues(arr);
+      return { b64: toB64(arr), b64url: toB64Url(arr), hex: withHex(arr).hex };
+    }
+    case "base64Encode":
+      return base64Encode(String(req.text ?? ""));
+    case "base64Decode":
+      return { text: base64Decode(String(req.b64 ?? "")) };
+    case "base64DecodeBytes":
+      return { bytes: Array.from(fromB64(req.b64 ?? req.text, MAX_B64, "base64")) };
+    case "base64EncodeBytes":
+      return (() => { const b = bytesField(req, ["bytes", "dataB64Url", "dataB64", "dataHex"], MAX_INPUT); return withHex(b, true); })();
+    case "hexDecodeBytes":
+      return { bytes: Array.from(fromHex(String(req.hex ?? ""), MAX_B64, "hex")) };
+    case "hexEncodeBytes":
+      return withHex(bytesField(req, ["bytes", "dataB64Url", "dataB64", "dataHex"], MAX_INPUT));
+    case "utf8ToBytes":
+      return { bytes: Array.from(encoder.encode(String(req.text ?? ""))) };
+    case "bytesToUtf8":
+      return { text: decoder.decode(bytesField(req, ["bytes", "dataB64Url", "dataB64", "dataHex"], MAX_INPUT)) };
+    case "base64ToHex":
+      return withHex(fromB64(req.b64 ?? req.text, MAX_B64, "base64"));
+    case "hexToBase64":
+      return (() => { const b = fromHex(String(req.hex ?? ""), MAX_B64, "hex"); return { b64: toB64(b), b64url: toB64Url(b) }; })();
+    case "utf8ToHex":
+      return withHex(encoder.encode(String(req.text ?? "")));
+    case "hexToUtf8":
+      return { text: decoder.decode(fromHex(String(req.hex ?? ""), MAX_B64, "hex")) };
+    case "hmac":
+    case "hmacSha256":
+    case "hmacSha1":
+    case "hmacSha512":
+    case "hmacMd5": {
+      const alg = String(req.op) === "hmac" ? String(req.alg ?? "sha256") : String(req.op).slice(4);
+      const fn = alg.trim().toLowerCase() === "md5" ? md5 : hashFn(alg);
+      const tag = hmac(fn, keyBytes(req), derive(req));
+      return String(req.op) === "hmac" ? withHex(tag, true) : withB64Hex(tag);
+    }
+    case "pbkdf2": {
+      const iterations = Math.max(1, Math.min(600_000, Number(req.iterations) || 100_000));
+      const keyLen = Math.max(1, Math.min(512, Number(req.keyLen ?? req.len) || 32));
+      const out = pbkdf2(hashFn(String(req.alg ?? "sha256")), keyBytes(req),
+        bytesField(req, ["saltB64Url", "saltB64", "saltHex", "saltUtf8"], MAX_INPUT),
+        { c: iterations, dkLen: keyLen });
+      return withHex(out, true);
+    }
+    case "hkdf":
+      return withHex(hkdf(hashFn(String(req.alg ?? "sha256")), keyBytes(req),
+        bytesField(req, ["saltB64Url", "saltB64", "saltHex", "saltUtf8"], MAX_INPUT),
+        derive(req), Math.max(1, Math.min(512, Number(req.len) || 32))), true);
+    case "aesGcmEncrypt":
+    case "aesGcmDecrypt":
+      return aesMode(req, "gcm");
+    case "aesCbcEncrypt":
+    case "aesCbcDecrypt":
+      return aesMode(req, "cbc");
+    case "aesEcbEncrypt":
+    case "aesEcbDecrypt":
+      return aesMode(req, "ecb");
+    case "aesCtrEncrypt":
+    case "aesCtrDecrypt":
+      return aesMode(req, "ctr");
     case "ecdhP256Create": {
       if (ephemeral.size > 256) ephemeral.clear();
       const priv = p256.utils.randomSecretKey();
@@ -146,7 +278,7 @@ export function runCrypto(req: Record<string, unknown>): Record<string, unknown>
       const plaintext = bytesField(req, ["plaintextB64Url", "plaintextB64", "plaintextHex", "plaintextUtf8"], MAX_INPUT);
       const aad = bytesField(req, ["aadB64Url", "aadB64", "aadHex", "aadUtf8"], 8192);
       const ciphertext = gcm(key, nonce, aad).encrypt(plaintext);
-      return { ciphertextB64: toB64(ciphertext), ciphertextB64Url: toB64Url(ciphertext) };
+      return { ciphertextB64: toB64(ciphertext), ciphertextB64Url: toB64Url(ciphertext), ciphertextHex: withHex(ciphertext).hex };
     }
     case "aes256GcmDecrypt": {
       const key = aesKey(req);
@@ -162,7 +294,7 @@ export function runCrypto(req: Record<string, unknown>): Record<string, unknown>
       }
       const aad = bytesField(req, ["aadB64Url", "aadB64", "aadHex", "aadUtf8"], 8192);
       const plaintext = gcm(key, nonce, aad).decrypt(ciphertext);
-      return { plaintextB64: toB64(plaintext), plaintextUtf8: decoder.decode(plaintext) };
+      return { plaintextB64: toB64(plaintext), plaintextHex: withHex(plaintext).hex, plaintextUtf8: decoder.decode(plaintext) };
     }
     case "base64Encode":
       return base64Encode(String(req.text ?? ""));

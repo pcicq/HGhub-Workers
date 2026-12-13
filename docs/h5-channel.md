@@ -38,7 +38,8 @@
 | `src/h5/source-store.ts` | 浏览器端源包存储（localStorage）：安装列表、激活 id、包结构校验 |
 | `src/h5/source-sandbox.ts` | 主线程侧运行时包装器：创建/销毁 Web Worker，注入 `host.info`/storage 快照，把 `invoke(method,args)` 转成 postMessage 并把结果分发回 Promise |
 | `src/h5/source-worker.ts` | 插件运行时：Worker 内 QuickJS WASM（`quickjs-emscripten`）执行源包 `code`，同步注入 `host.info`/`auth`/`fetch`/`fetchAsync`/`browserFetch`/`htmlQuery`/`crypto`/`storage`；同步 fetch 用 Worker 内同步 XHR 打 `/hg/source/fetch` |
-| `src/h5/source-crypto-core.ts` | 浏览器侧同步 crypto 内核（noble）：SHA-256、Base64、ECDH P-256 + HKDF-SHA256、AES-256-GCM；私钥只在 Worker 模块内存，`ecdhP256Derive` 返回的 `keysB64` 由运行时拆成 SDK 约定的 `string[]` |
+| `src/h5/source-crypto-core.ts` | 浏览器侧同步 crypto 内核（noble）：SHA-1/256/384/512、MD5、HMAC、PBKDF2、HKDF、Base64/Hex/UTF-8 互转、ECDH P-256、AES-GCM/CBC/ECB/CTR；私钥只在 Worker 模块内存，`ecdhP256Derive` 返回的 `keysB64` 由运行时拆成 SDK 约定的 `string[]`；压缩类无同步实现，注入明确报错函数 |
+| 插件调用约定 | 对齐上游 `INVOKE_SCRIPT_JS`：`fn.call(exports, arg, host)`。Worker 内 `this` 为 exports 对象，`host` 作为第二参数传入；第三方源定义 `home(req, host)` 时两者都必须可用 |
 | `src/h5/source-commands.ts` | `source_*` 命令实现：一键导入 / 分步预览三步 / 订阅批量导入与探测 / 激活 / 测试 / 业务层插件调用；首次启动从内置副本自动订阅默认源 |
 | `public/huangguo-default.json` | 黄果短剧源包静态副本（`schemaVersion`/`manifest`/`code`/`updateUrls`），默认订阅从同源读取，绕开源广场 403；`capabilities.lines: true` 且提供 `discoverMirrors` |
 | `public/hongguo-redfruit-default.json` | 红果短剧源包静态副本（保留供手动切换；`capabilities.lines: false`，无源线路） |
@@ -171,3 +172,4 @@ corepack pnpm h5:deploy
 | 装了源但首页仍 503 | 确认前端是最新版：活跃源存在时 `api_feed` 应被 `src/transport.ts` 路由到插件 `home()`，Network 里不应再出现 `/hg/rpc` 的 `api_feed` 请求；若仍出现，说明浏览器缓存了旧前端，强刷或清缓存。也可用 Console 跑 `Object.keys(localStorage).filter(k=>k.startsWith("hghub_h5_"))` 看 `hghub_h5_default_source_v4` 是否为 `done`、`hghub_h5_active_source_v1` 是否为 `com.hghubx.huangguo` |
 | 线路面板仍显示固定 4 条而非源线路 | 确认已部署含源线路解析的版本：`line_mirrors` 应被 `src/transport.ts` 拦截并调用活跃源 `discoverMirrors`，Network 里不应出现 `/hg/rpc` 的 `line_mirrors`；若仍出现，说明未装源或源未实现该能力。黄果源实测返回 3 条（h03iyi/ssppu/gtkq），固定线路里的 afy3/yya4 已失效 |
 | 切线路后仍 307 | Network 看 `/hg/source/fetch` 的 `url` 是否为当前线路域名；旧版沙箱 `baseUrl` 固定用 `origins[0]`（主域名）会导致插件始终打主域名，需升级到 `host.info.baseUrl` 跟随当前线路的版本 |
+| 第三方源测试报 `TypeError: not a function` | 先看错误发生在插件哪一行。三类根因：① 插件用 `home(req, host)` 第二参数或 `this.xxx`，而旧运行时只传一个参数且 `this=undefined`——现已对齐上游 `fn.call(exports,arg,host)`；② 调用了尚未实现的 `host.crypto.xxx`——现已覆盖 SDK 全部同步可算方法，压缩类会明确报 `H5 运行时暂不支持 crypto.gzipCompress` 而非 `not a function`；③ crypto 方法返回形状不对（如 `hashHex` 应返回 hex 字符串而不是 `{hex}`）——已逐条按 SDK 对齐并用真实浏览器验证 |
