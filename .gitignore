@@ -33,8 +33,8 @@ workers/.dev.vars
 # Wrangler 本地状态（wrangler dev / dry-run 生成，不提交）
 .wrangler/
 
-# 本项目用 pnpm；npx / npm 临时执行会在根目录生成 npm lockfile，不提交
-package-lock.json
+# ESA Pages 用 npm install 构建，需提交 package-lock.json 固定依赖版本
+# 与 pnpm-lock.yaml 的关键版本保持一致，避免云端重新解析导致 hash 漂移
 
 # WorkBuddy 本地工作记忆（工具数据，不提交到上游仓库）
 .workbuddy/memory/
