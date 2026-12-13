@@ -147,11 +147,63 @@ const SOURCE_API_METHODS: Record<string, string> = {
   api_comment_send: "commentSend",
 };
 
+/**
+ * 复刻上游 src-tauri/src/lines/mirror.rs 的镜像规整：
+ * 只保留 http(s) 根 origin、去重、最多 20 条，name 缺失时用 host 兜底。
+ */
+function normalizeMirrorItems(value: unknown): Array<{ name: string; host: string; url: string }> {
+  const arr = Array.isArray(value) ? value : [];
+  const items: Array<{ name: string; host: string; url: string }> = [];
+  const seen = new Set<string>();
+  for (const entry of arr) {
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry as Record<string, unknown>;
+    if (typeof item.url !== "string") continue;
+    let url: string;
+    try {
+      const parsed = new URL(item.url);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") continue;
+      if (parsed.username || parsed.password) continue;
+      url = `${parsed.protocol}//${parsed.host}`;
+    } catch { continue; }
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const host = new URL(url).host;
+    const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : host;
+    items.push({ name, host, url });
+    if (items.length >= 20) break;
+  }
+  return items;
+}
+
 /** invoke 的 H5 等价实现：命令名与参数形状保持与 Tauri 完全一致 */
 export async function invokeCompat<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isH5) throw new Error("当前构建仅支持 H5 渠道");
   const local = LOCAL_COMMANDS[cmd];
   if (local) return local(args ?? {}) as T;
+
+  // 镜像线路：对齐上游 Rust line_mirrors -> lines::mirrors -> invoke_active("discoverMirrors")。
+  // 当前活跃源实现了 discoverMirrors 就用源返回的线路（"来自当前视频源"），
+  // 未装源/源未实现该能力时回退到 Worker 的发布页解析（见下方 RPC）。
+  if (cmd === "line_mirrors" && sourceStore.getActiveId()) {
+    await probeH5();
+    try {
+      const raw = await invokeSource("discoverMirrors", {}) as Record<string, unknown>;
+      const items = normalizeMirrorItems(raw.items);
+      const source = typeof raw.source === "string" && raw.source ? raw.source : "plugin";
+      return {
+        source,
+        script: typeof raw.script === "string" ? raw.script : "",
+        items,
+        recommended_source: source,
+        recommended: items,
+      } as T;
+    } catch (error) {
+      // 插件没实现 discoverMirrors 时回退 Worker 发布页解析；其它错误照常抛出
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.includes("__SOURCE_METHOD_NOT_FOUND__")) throw error;
+    }
+  }
 
   // 已激活视频源时，业务读取/播放按上游设计交给插件，不再走 Worker 固定线路
   const method = SOURCE_API_METHODS[cmd];

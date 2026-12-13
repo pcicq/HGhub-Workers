@@ -160,9 +160,9 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
     }
   };
 
-  const pick = (url: string) => {
+  const pick = (url: string, sourceMirrors: string[] = []) => {
     if (state?.base === url) return;
-    void applyLine(url, async () => ({ base: await api.lineSet(url), custom: false }));
+    void applyLine(url, async () => ({ base: await api.lineSet(url, sourceMirrors), custom: false }));
   };
   const saveCustom = () => {
     const raw = custom.trim();
@@ -233,7 +233,7 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
 
         <GroupHead
           title="镜像线路"
-          hint="来自地址发布页"
+          hint="来自当前视频源（回退：地址发布页）"
           actions={
             <>
               <Button onClick={() => { void readMirrors(); }} disabled={loadingMirrors}
@@ -262,7 +262,9 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
           )}
           {!loadingMirrors && mirrorItems.map((it) => (
             <Row key={it.url} item={it} current={state?.base === it.url} probe={probes[it.url]}
-              busy={probing === it.url} disabled={busyAll} onPick={pick} onProbe={(u) => probe([{ url: u }], u)} />
+              busy={probing === it.url} disabled={busyAll}
+              onPick={(u) => pick(u, mirrorItems.map((x) => x.url))}
+              onProbe={(u) => probe([{ url: u }], u)} />
           ))}
         </Surface>
 

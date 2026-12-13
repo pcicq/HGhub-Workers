@@ -171,8 +171,9 @@ const BOOTSTRAP = String.raw`
       remove: function (k) { delete MEM_STORE[k]; call("storageRemove", { key: k }).catch(function () {}); },
     },
   };
-  // 转发 origins 给主线程 fetch 代理做白名单校验
-  host.info.origins = ORIGINS;
+  // host.info.origins 保持源包声明的原始 origins；ORIGINS 只用于 fetch 白名单（含 publishOrigins）
+  // 上游 discoverMirrors 用 host.info.origins 排除自身线路、用 host.info.publishOrigins 抓镜像，不能混在一起
+  host.info.origins = INFO.origins || ORIGINS;
 
   try {
     new Function("module", "exports", "host", CODE)(module, module.exports, host);
@@ -223,20 +224,27 @@ function readStorageSnapshot(id: string): string {
 }
 
 /** 创建并初始化一个插件沙箱实例 */
-export async function createSandbox(pkg: H5SourcePackage): Promise<SourceSandbox> {
+export async function createSandbox(pkg: H5SourcePackage, lineBase = ""): Promise<SourceSandbox> {
   const origins = Array.isArray(pkg.manifest.network?.origins)
     ? pkg.manifest.network.origins.map(String) : [];
+  const publishOrigins = Array.isArray(pkg.manifest.network?.publishOrigins)
+    ? pkg.manifest.network.publishOrigins.map(String) : [];
+  // 对齐上游 host.info：黄果 discoverMirrors 依赖 publishOrigins 抓 GitLab README 里的镜像线路；
+  // baseUrl 必须用当前线路（上游 runtime.rs 的 active_line），否则插件永远打主域名，切线路无效。
   const info = {
     id: pkg.manifest.id,
     name: pkg.manifest.name,
     version: pkg.manifest.version,
-    baseUrl: origins[0] ?? "",
+    baseUrl: lineBase || origins[0] || "",
     origins,
+    publishOrigins,
   };
+  // fetch 代理白名单 = origins + publishOrigins（放行发布页域名），但 host.info.origins 保持原始声明
+  const fetchOrigins = [...origins, ...publishOrigins];
   const bootstrap = BOOTSTRAP
     .replace("__PLUGIN_CODE__", JSON.stringify(escapeForInline(pkg.code)))
     .replace("__PLUGIN_INFO__", JSON.stringify(info))
-    .replace("__PLUGIN_ORIGINS__", JSON.stringify(origins))
+    .replace("__PLUGIN_ORIGINS__", JSON.stringify(fetchOrigins))
     .replace("__PLUGIN_STORAGE__", readStorageSnapshot(String(pkg.manifest.id)));
 
   const iframe = document.createElement("iframe");
@@ -267,7 +275,7 @@ export async function createSandbox(pkg: H5SourcePackage): Promise<SourceSandbox
           return;
         }
         cleanup();
-        resolve(new SourceSandbox(iframe, pkg, origins));
+        resolve(new SourceSandbox(iframe, pkg, fetchOrigins));
       }
     }
     window.addEventListener("message", onMessage);

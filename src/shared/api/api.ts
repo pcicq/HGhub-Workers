@@ -443,7 +443,7 @@ export const api = {
 
   /* 线路（数据源）：由当前激活的视频源声明与管理 */
   lineState: () => call<LineState>("line_state"),
-  lineSet: (url: string) => call<string>("line_set", { url }),
+  lineSet: (url: string, sourceMirrors?: string[]) => call<string>("line_set", { url, sourceMirrors }),
   lineCustomSet: (url: string) => call<LineApply>("line_custom_set", { url }),
   lineReset: () => call<LineApply>("line_reset"),
   lineCancel: () => call<void>("line_cancel"),

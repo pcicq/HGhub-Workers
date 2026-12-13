@@ -26,18 +26,39 @@ function parseSourceImportUrl(raw: string): string | null {
   } catch { return null; }
 }
 
-/** 沙箱实例缓存：同一源只初始化一次 */
+/** 沙箱实例缓存：同一源 + 同一当前线路只初始化一次（切换线路后需重建，baseUrl 才会更新） */
 const sandboxes = new Map<string, Promise<SourceSandbox>>();
 
-function getSandbox(pkg: H5SourcePackage): Promise<SourceSandbox> {
-  const id = String(pkg.manifest.id);
-  let p = sandboxes.get(id);
+/** 读取 Worker 保存的当前线路；不复用 invokeCompat，避免与业务调用互相递归 */
+async function currentLineBase(): Promise<string> {
+  try {
+    const res = await fetch(`${H5_MEDIA}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ cmd: "line_state", args: {} }),
+    });
+    if (!res.ok) return "";
+    const payload = await res.json() as { data?: { base?: unknown } };
+    const base = payload.data?.base;
+    if (typeof base !== "string" || !/^https?:\/\//i.test(base)) return "";
+    const parsed = new URL(base);
+    if (parsed.username || parsed.password || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) return "";
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return "";
+  }
+}
+
+function getSandbox(pkg: H5SourcePackage, lineBase: string): Promise<SourceSandbox> {
+  const key = `${String(pkg.manifest.id)}@${lineBase || "default"}`;
+  let p = sandboxes.get(key);
   if (!p) {
-    p = createSandbox(pkg).catch((err) => {
-      sandboxes.delete(id);
+    p = createSandbox(pkg, lineBase).catch((err) => {
+      sandboxes.delete(key);
       throw err;
     });
-    sandboxes.set(id, p);
+    sandboxes.set(key, p);
   }
   return p;
 }
@@ -51,12 +72,13 @@ function snapshot() {
 }
 
 /** 首次启动默认订阅的源。内置同源副本，避免 Worker 出口被源广场 403 时订阅失败。 */
-// 黄果源的 huangguoai.com 对 CF 边缘出口返回 307 自重定向死循环（CloudFront 地区策略），改用红果短剧。
-const DEFAULT_SOURCE_PATH = "/hongguo-redfruit-default.json";
-const DEFAULT_SOURCE_ID = "com.hghubx.hongguo-redfruit";
-const LEGACY_DEFAULT_ID = "com.hghubx.huangguo";
+// 用户指定的黄果源提供 discoverMirrors，能从 publishOrigins（gitlab README）解析出当前可用线路；
+// 旧版固定 4 条线路里的 afy3/yya4 已失效。主域名 huangguoai.com 的 307 由 baseUrl 跟随当前镜像线路绕开。
+const DEFAULT_SOURCE_PATH = "/huangguo-default.json";
+const DEFAULT_SOURCE_ID = "com.hghubx.huangguo";
+const LEGACY_DEFAULT_ID = "com.hghubx.hongguo-redfruit";
 // 换源必须同时换 key，否则已装旧源的用户会被 done 标记挡住，永远切不过来
-const DEFAULT_DONE_KEY = "hghub_h5_default_source_v3";
+const DEFAULT_DONE_KEY = "hghub_h5_default_source_v4";
 let defaultTask: Promise<void> | null = null;
 let lastDefaultFailAt = 0;
 
@@ -193,7 +215,7 @@ export const sourceCommands: Record<string, (args: Record<string, any>) => Promi
     if (!pkg) throw new Error("源不存在");
     const started = Date.now();
     try {
-      const sandbox = await getSandbox(pkg);
+      const sandbox = await getSandbox(pkg, await currentLineBase());
       await sandbox.invoke("init", {});
       const res = await sandbox.invoke<{ items?: unknown[] }>("home", { page: 1, size: 1 });
       const items = Array.isArray(res?.items) ? res.items : [];
@@ -249,6 +271,8 @@ export async function invokeSource(method: string, args: Record<string, unknown>
   if (!id) throw new Error("尚未导入并激活视频源");
   const pkg = sourceStore.get(id);
   if (!pkg) throw new Error("已激活的视频源不存在");
-  const sandbox = await getSandbox(pkg);
+  // 对齐上游 runtime.rs：host.info.baseUrl 取当前线路，切线路后沙箱按 baseUrl 重建
+  const lineBase = await currentLineBase();
+  const sandbox = await getSandbox(pkg, lineBase);
   return sandbox.invoke(method, args);
 }

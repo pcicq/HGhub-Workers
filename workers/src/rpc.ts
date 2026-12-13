@@ -472,9 +472,16 @@ const COMMANDS: Record<string, Handler> = {
   "line_set": async (a, c) => {
     const next = normalizeBase(s(a, "url"));
     if (!next) throw "线路地址无效（需要纯 HTTPS 站点地址）";
-    // 固定线路、服务端额外配置、可信发布页镜像才允许非显式自定义切换
-    if (!allowedBases(c.env).includes(next) && !await verifyPublishedOrigin(next, c.base)) {
-      throw "线路不在固定线路或可信发布页清单中";
+    // 活跃源 discoverMirrors 返回的线路也视为可信（对齐上游 lines::mirrors 的 trusted 集合）。
+    // 前端显式点击源线路时带上该列表；这里只做形状过滤，源线路本身由浏览器端插件沙箱解析。
+    const sourceMirrors = (Array.isArray(a.sourceMirrors) ? a.sourceMirrors : [])
+      .filter((v): v is string => typeof v === "string")
+      .map((v) => normalizeBase(v))
+      .filter((v): v is string => Boolean(v));
+    // 固定线路、服务端额外配置、源线路、可信发布页镜像才允许非显式自定义切换
+    if (!allowedBases(c.env).includes(next) && !sourceMirrors.includes(next)
+      && !await verifyPublishedOrigin(next, c.base)) {
+      throw "线路不在固定线路、源线路或可信发布页清单中";
     }
     if (next !== c.base) await c.setLine(next, false);
     return next;
