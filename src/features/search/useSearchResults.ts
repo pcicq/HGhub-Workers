@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../shared/api/api";
 import type { Post, VideoCard } from "../../shared/api/types";
-import { useStore } from "../../shared/model/store";
+import { useAccountScope, useSourceState } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT } from "../../shared/lib/useAutoLoadMore";
 import { tr } from "../../shared/i18n";
@@ -18,7 +18,8 @@ const CACHE_ITEMS = 200;
 
 /** Keep query identity together with its cards so pending searches never relabel old content. */
 export function useSearchResults() {
-  const { lineEpoch, accountScope } = useStore();
+  const { lineEpoch } = useSourceState();
+  const { accountScope } = useAccountScope();
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);
@@ -90,7 +91,7 @@ export function useSearchResults() {
       if (items.length <= CACHE_ITEMS) cache.current.set(key, { result: value, at: Date.now() });
       while (cache.current.size > CACHE_LIMIT) cache.current.delete(cache.current.keys().next().value!);
     } catch (error) {
-      if (sequence.current === seq) setError(error instanceof Error ? error.message : tr("搜索失败，请重试"));
+      if (sequence.current === seq) setError(error instanceof Error ? error.message : tr("search.searchFailedPleaseRetry"));
     } finally {
       if (sequence.current === seq) { busy.current = false; setLoading(false); }
     }

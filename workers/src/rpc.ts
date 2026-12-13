@@ -403,6 +403,10 @@ const COMMANDS: Record<string, Handler> = {
   /* 源插件增强能力：H5 无对应 HTTP 路由，按上游 Rust 的未实现分支返回空 */
   "api_hot_tags": () => ({ items: [] }),
   "api_popular_authors": () => ({ items: [], supported: false }),
+  /* 源插件账号/分类能力依赖 active package；H5 无 source 插件系统，明确返回不支持而非伪造路由 */
+  "api_categories": () => ({ items: [], supported: false }),
+  "api_auth_captcha": () => { throw "H5 渠道不支持验证码（需要 source 插件的账号能力）"; },
+  "api_auth_send_code": () => { throw "H5 渠道不支持发送验证码（需要 source 插件的账号能力）"; },
   "api_tag_videos": (a, c) => c.get(`/api/videos/tag/${qs(s(a, "tag"))}?page=${n(a, "page", 1)}&size=${n(a, "size", 20)}`),
   "api_category": (a, c) => c.get(`/api/videos/category/${qs(s(a, "cate"))}?page=${n(a, "page", 1)}&size=${n(a, "size", 20)}${sortPart(a)}`),
   "api_rank": (a, c) => {
@@ -553,7 +557,11 @@ const COMMANDS: Record<string, Handler> = {
   /* 原生日志导出/返回键拦截：H5 无文件系统与原生返回栈，返回空形状避免前端解构报错 */
   "playback_log_export_full": () => ({ filename: "", path: null, content: "", bytes: 0, lineCount: 0, truncated: false, nativeOpened: false }),
   "playback_log_reveal_export": () => false,
+  "playback_log_clear": () => ({ freedBytes: 0, remainingBytes: 0, status: { enabled: false, path: null, error: null, limitMb: 0, unlimited: false, usedBytes: 0, limitBytes: 0 } }),
+  "playback_log_set_limit": () => ({ enabled: false, path: null, error: null, limitMb: 0, unlimited: false, usedBytes: 0, limitBytes: 0 }),
   "set_back_intercept": () => null,
+  "set_immersive": () => null,
+  "set_system_bar_theme": () => null,
 };
 /* __RPC_COMMANDS_END__ */
 

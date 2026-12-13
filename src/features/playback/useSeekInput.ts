@@ -9,7 +9,7 @@ type Props = {
 /** Preview pointer movement locally; commit a single seek on release. Keyboard stays native. */
 export function useSeekInput({ time, duration, enabled = true, resetKey, onSeek, onInteraction }: Props) {
   const [preview, setPreview] = useState<number | null>(null);
-  const pointer = useRef<{ id: number; x: number; moved: boolean; target: number; el: HTMLInputElement } | null>(null);
+  const pointer = useRef<{ id: number; x: number; moved: boolean; target: number; el: HTMLInputElement; left: number; width: number } | null>(null);
   const latest = useRef({ onSeek, onInteraction }); latest.current = { onSeek, onInteraction };
   const seekable = enabled && Number.isFinite(duration) && duration > 0;
   const release = () => {
@@ -23,10 +23,9 @@ export function useSeekInput({ time, duration, enabled = true, resetKey, onSeek,
   };
   useEffect(() => { cancel(); }, [seekable, duration, resetKey]);
   useEffect(() => () => { release(); }, []);
-  const targetAt = (e: PointerEvent<HTMLInputElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return rect.width ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * duration : 0;
-  };
+  const targetForRect = (clientX: number, left: number, width: number) => (
+    width ? Math.max(0, Math.min(1, (clientX - left) / width)) * duration : 0
+  );
   const displayTime = preview ?? time;
   return {
     time: displayTime,
@@ -39,8 +38,9 @@ export function useSeekInput({ time, duration, enabled = true, resetKey, onSeek,
         if (!seekable || e.button !== 0 || pointer.current) return;
         e.preventDefault();
         e.currentTarget.focus({ preventScroll: true });
-        const target = targetAt(e);
-        pointer.current = { id: e.pointerId, x: e.clientX, moved: false, target, el: e.currentTarget };
+        const rect = e.currentTarget.getBoundingClientRect();
+        const target = targetForRect(e.clientX, rect.left, rect.width);
+        pointer.current = { id: e.pointerId, x: e.clientX, moved: false, target, el: e.currentTarget, left: rect.left, width: rect.width };
         e.currentTarget.setPointerCapture(e.pointerId);
         setPreview(target);
         latest.current.onInteraction?.("down", "pointer", time, target);
@@ -50,13 +50,13 @@ export function useSeekInput({ time, duration, enabled = true, resetKey, onSeek,
         const p = pointer.current;
         if (!p || p.id !== e.pointerId) return;
         if (Math.abs(e.clientX - p.x) > 3) p.moved = true;
-        p.target = targetAt(e); setPreview(p.target);
+        p.target = targetForRect(e.clientX, p.left, p.width); setPreview(p.target);
         latest.current.onInteraction?.("change", p.moved ? "drag" : "click", p.target);
       },
       onPointerUp: (e: PointerEvent<HTMLInputElement>) => {
         const p = pointer.current;
         if (!p || p.id !== e.pointerId) return;
-        const target = targetAt(e), input = p.moved ? "drag" : "click";
+        const target = targetForRect(e.clientX, p.left, p.width), input = p.moved ? "drag" : "click";
         release(); setPreview(null);
         latest.current.onInteraction?.("up", input, target);
         if (seekable) latest.current.onSeek(target, input);

@@ -1,4 +1,6 @@
 import React from "react";
+import { BrandMarkSvg } from "./brandMark";
+import { useAndroidMd3Enabled } from "../lib/dynamicColor";
 
 type P = { size?: number; className?: string; style?: React.CSSProperties; strokeWidth?: number };
 const S = (d: React.ReactNode, fill = false) =>
@@ -16,6 +18,13 @@ export const IVertSwap = S(<><path d="M7 8 12 4l5 4" /><path d="M7 16l5 4 5-4" /
 export const IHome = S(<><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V21h5v-6h4v6h5V9.5" /></>);
 export const IHomeF = S(<path d="M12 2.6 2.8 10.2a1 1 0 0 0 .64 1.77H4v8.2A1.8 1.8 0 0 0 5.8 22H9.4v-5.6a2.6 2.6 0 0 1 5.2 0V22h3.6a1.8 1.8 0 0 0 1.8-1.8V12h.56a1 1 0 0 0 .64-1.77Z" />, true);
 export const ISearch = S(<><circle cx="11" cy="11" r="7" /><path d="m20.4 20.4-3.2-3.2" /></>);
+export const ISearchF = S(
+  <>
+    <path fillRule="evenodd" clipRule="evenodd" d="M10.5 2.9a7.6 7.6 0 1 0 0 15.2 7.6 7.6 0 0 0 0-15.2Zm0 2.9a4.7 4.7 0 1 1 0 9.4 4.7 4.7 0 0 1 0-9.4Z" />
+    <path d="M16.66 14.54 21.16 19.04a1.5 1.5 0 0 1-2.12 2.12l-4.5-4.5Z" />
+  </>,
+  true,
+);
 const grid = <><rect x="3.5" y="3.5" width="7.2" height="7.2" rx="2.2" /><rect x="13.3" y="3.5" width="7.2" height="7.2" rx="2.2" /><rect x="3.5" y="13.3" width="7.2" height="7.2" rx="2.2" /><rect x="13.3" y="13.3" width="7.2" height="7.2" rx="2.2" /></>;
 export const IGrid = S(grid);
 export const IGridF = S(<><rect x="3" y="3" width="8" height="8" rx="2.4" /><rect x="13" y="3" width="8" height="8" rx="2.4" /><rect x="3" y="13" width="8" height="8" rx="2.4" /><rect x="13" y="13" width="8" height="8" rx="2.4" /></>, true);
@@ -29,13 +38,29 @@ export const IComment = S(<path d="M12 2.8c5.4 0 9.8 3.9 9.8 8.8s-4.4 8.8-9.8 8.
 export const ICommentF = S(<path d="M12 2.8c5.4 0 9.8 3.9 9.8 8.8s-4.4 8.8-9.8 8.8c-.9 0-1.8-.1-2.6-.3-1.2 1-2.9 1.8-5 1.9-.5 0-.8-.5-.5-.9.8-1.1 1.3-2.3 1.4-3.5C3.4 16 2.2 13.9 2.2 11.6c0-4.9 4.4-8.8 9.8-8.8Z" />, true);
 export const IExpand = S(<><path d="M8.5 3.5H3.5v5" /><path d="M15.5 3.5h5v5" /><path d="M8.5 20.5h-5v-5" /><path d="M15.5 20.5h5v-5" /></>);
 export const ICompress = S(<><path d="M3.5 8.5h5v-5" /><path d="M20.5 8.5h-5v-5" /><path d="M3.5 15.5h5v5" /><path d="M20.5 15.5h-5v5" /></>);
-export const IBack = S(<path d="m14.5 5-7 7 7 7" strokeWidth={2.4} />);
+const IBackChevron = S(<path d="m14.5 5-7 7 7 7" strokeWidth={2.4} />);
+const IBackArrow = S(
+  <path d="M19 11H7.83l4.88-4.88c.39-.39.39-1.03 0-1.42-.39-.39-1.02-.39-1.41 0l-6.59 6.59c-.39.39-.39 1.02 0 1.41l6.59 6.59c.39.39 1.02.39 1.41 0 .39-.39.39-1.02 0-1.41L7.83 13H19c.55 0 1-.45 1-1s-.45-1-1-1z" />,
+  true,
+);
+export function IBack(props: P) {
+  return useAndroidMd3Enabled() ? <IBackArrow {...props} /> : <IBackChevron {...props} />;
+}
+export const IChevL = S(<path d="m14.5 5-7 7 7 7" />);
 export const IChevR = S(<path d="m9.5 5 7 7-7 7" />);
 export const IPlayF = S(<path d="M7.5 4.3c0-1 1.1-1.6 2-1.1l11 6.7c.9.5.9 1.7 0 2.2l-11 6.7c-.9.5-2-.1-2-1.1Z" />, true);
 export const IPauseF = S(<><rect x="5.5" y="3.5" width="4.6" height="17" rx="1.6" /><rect x="13.9" y="3.5" width="4.6" height="17" rx="1.6" /></>, true);
 export const ICheck = S(<path d="m4.5 12.5 5 5 10-11" />);
 export const IClose = S(<><path d="m6 6 12 12" /><path d="M18 6 6 18" /></>);
 export const ITrophy = S(<><path d="M8 4h8v6a4 4 0 0 1-8 0Z" /><path d="M8 5H4.5v1.5A3.5 3.5 0 0 0 8 10" /><path d="M16 5h3.5v1.5A3.5 3.5 0 0 1 16 10" /><path d="M12 14v3.5" /><path d="M8 20.5h8" /><path d="M9.5 17.5h5v3h-5Z" /></>);
+export const ITrophyF = S(
+  <>
+    <path d="M7.2 3.2A1.2 1.2 0 0 0 6 4.4V9a6 6 0 0 0 5 5.92V17H9.2a1.2 1.2 0 0 0-1.2 1.2v1.3H6.8a1 1 0 1 0 0 2h10.4a1 1 0 1 0 0-2H16v-1.3A1.2 1.2 0 0 0 14.8 17H13v-2.08A6 6 0 0 0 18 9V4.4a1.2 1.2 0 0 0-1.2-1.2H7.2Z" />
+    <path d="M6.5 5.2H4.2a1 1 0 0 0-1 1v.8A4.2 4.2 0 0 0 7.4 11.2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M17.5 5.2h2.3a1 1 0 0 1 1 1v.8a4.2 4.2 0 0 1-4.2 4.2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </>,
+  true,
+);
 export const IFireF = S(<path d="M12.6 2.6c.3-.3.9-.1.9.4.1 1.7.6 3.4 2 4.9 1.7 1.8 3.5 3.7 3.5 6.6 0 4-3.1 7-7 7s-7-3-7-7c0-2.3 1.1-4.2 2.4-5.6.3-.3.9-.1 1 .3.2.8.5 1.5 1.1 2 .1-3.1 1.2-6.5 3.1-8.6Z" />, true);
 export const IMore = S(<><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none" /></>);
 export const IEye = S(<><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="2.8" /></>);
@@ -62,33 +87,20 @@ export const IPip = S(<><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><r
 export const ISidebar = S(<><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16" /></>);
 export const IChevronUp = S(<path d="m6 14 6-6 6 6" />);
 export const IChevronDown = S(<path d="m6 10 6 6 6-6" />);
+export const IToTop = S(<><path d="M5.5 5h13" /><path d="M12 19V9" /><path d="m7.5 13.5 4.5-4.5 4.5 4.5" /></>);
+export const IToBottom = S(<><path d="M5.5 19h13" /><path d="M12 5v10" /><path d="m7.5 10.5 4.5 4.5 4.5-4.5" /></>);
 export const ISortDesc = S(<><path d="M12 3.5v16" /><path d="m5.8 13.7 6.2 6.2 6.2-6.2" /></>);
 export const ISortAsc = S(<><path d="M12 20.5v-16" /><path d="m5.8 10.3 6.2-6.2 6.2 6.2" /></>);
 export const IRestore = S(<><rect x="4" y="8" width="12" height="12" rx="1.5" /><path d="M8 5V4h12v12h-1" /></>);
 export const ITheater = S(<><rect x="2.5" y="5" width="19" height="14" rx="2.5" /><path d="M6.5 5v14M17.5 5v14" /></>);
+export const IPortraitDock = S(<><rect x="6.5" y="2.5" width="11" height="19" rx="2.2" /><path d="M12 6.5v11" /><path d="m9.6 8.9 2.4-2.4 2.4 2.4" /><path d="m9.6 15.1 2.4 2.4 2.4-2.4" /></>);
+export const IPortraitDockExit = S(<><rect x="3" y="5" width="18" height="14" rx="2.4" /><path d="M7.5 12h9" /><path d="m9.8 9.7-2.3 2.3 2.3 2.3" /><path d="m14.2 9.7 2.3 2.3-2.3 2.3" /></>);
 export const INext = S(<><path d="M5 5v14l10-7Z" fill="currentColor" stroke="none" /><path d="M18 5v14" /></>);
 export const ISun = S(<><circle cx="12" cy="12" r="3.4" /><path d="M12 2.8v2.2M12 19v2.2M2.8 12h2.2M19 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6" /></>);
 export const IMoon = S(<path d="M16.5 13.2A6.6 6.6 0 0 1 10.2 5 6.8 6.8 0 1 0 16.5 13.2Z" />);
 
 export function Logo({ size = 28, className = "" }: { size?: number; className?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" className={className} aria-hidden>
-      <defs>
-        <linearGradient id="logo-x-night" x1="4" y1="0" x2="60" y2="64" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#06465b" />
-          <stop offset="1" stopColor="#002837" />
-        </linearGradient>
-      </defs>
-      <rect width="64" height="64" rx="17.455" fill="url(#logo-x-night)" />
-      <rect x=".65" y=".65" width="62.7" height="62.7" rx="16.8" fill="none" stroke="#60cdff" strokeOpacity=".14" strokeWidth=".8" />
-      <g transform="translate(-2.909091 -2.909091) scale(1.4545455)">
-        <path d="M14 13v22M14 24h10M24 13v22" stroke="#60cdff" strokeWidth="4.4" strokeLinecap="round" fill="none" />
-        <path d="M31 17.5c3.2 0 5.5 2.6 5.5 6.5S34.2 30.5 31 30.5" stroke="#60cdff" strokeWidth="4" strokeLinecap="round" fill="none" />
-      </g>
-      <path d="M40 27.2 46.3 31.9 40 36.6Z" fill="#b1f5dc" />
-      <path d="M46.7 11.3 52.5 17.1M52.5 11.3 46.7 17.1" stroke="#b1f5dc" strokeWidth="2.9" strokeLinecap="round" />
-    </svg>
-  );
+  return <BrandMarkSvg size={size} className={className} idPrefix="logo-x-night" />;
 }
 export const IFilter = S(<><path d="M4 5.5h16" /><path d="M7 12h10" /><path d="M10 18.5h5" /></>);
 export const IList = S(<><path d="M8.5 6.5h11" /><path d="M8.5 12h11" /><path d="M8.5 17.5h11" /><circle cx="4.6" cy="6.5" r="1.2" fill="currentColor" stroke="none" /><circle cx="4.6" cy="12" r="1.2" fill="currentColor" stroke="none" /><circle cx="4.6" cy="17.5" r="1.2" fill="currentColor" stroke="none" /></>);
@@ -126,5 +138,35 @@ export const IShare = S(
     <path d="M12 3.5v11" />
     <path d="m7.8 7.7 4.2-4.2 4.2 4.2" />
     <path d="M5 13.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4.5" />
+  </>,
+);
+export const IPalette = S(
+  <>
+    <path d="M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4.5A4.5 4.5 0 0 0 21 7.5 4.5 4.5 0 0 0 16.5 3Z" />
+    <circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="7.5" r="1" fill="currentColor" stroke="none" />
+  </>,
+);
+export const IHeadphones = S(
+  <>
+    <path d="M3.5 14v-2a8.5 8.5 0 0 1 17 0v2" />
+    <rect x="3.5" y="13.5" width="3.5" height="6" rx="1.5" />
+    <rect x="17" y="13.5" width="3.5" height="6" rx="1.5" />
+  </>,
+);
+export const ISwatchBook = S(
+  <>
+    <rect x="4" y="4" width="7" height="16" rx="1.8" />
+    <path d="M11 6.2 15.2 4.6a1.6 1.6 0 0 1 2.06.95l2.3 6.2a1.6 1.6 0 0 1-.95 2.06L11 16.6" />
+    <path d="M11 12.8 18.4 13a1.6 1.6 0 0 1 1.6 1.6v3.8a1.6 1.6 0 0 1-1.6 1.6H7.5" />
+    <circle cx="7.5" cy="16.5" r="1" fill="currentColor" stroke="none" />
+  </>,
+);
+export const IDesignSpec = S(
+  <>
+    <path d="M15.6 4.4 19.6 8.4 8.8 19.2 4.4 19.6 4.8 15.2Z" />
+    <path d="M4.6 8.2 8.2 4.6 11.4 7.8M16.2 12.6 19.4 15.8 15.8 19.4 12.6 16.2" />
+    <path d="M13.5 6.5 17.5 10.5" />
   </>,
 );

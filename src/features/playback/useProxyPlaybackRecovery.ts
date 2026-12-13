@@ -7,27 +7,30 @@ type Activity = {
   pause: (source?: string) => void;
   setPlayWanted: (on: boolean) => void;
 };
-type Resume = { src: string; time: number; playing: boolean; rate: number };
+type Resume = { key: string; time: number; playing: boolean; rate: number };
 
-/** Reload the same media through a changed Rust proxy without replacing the page. */
+/** Reload the same media through a changed Rust proxy or refreshed signed URL without replacing the page. */
 export function useProxyPlaybackRecovery(
   videoRef: RefObject<HTMLVideoElement | null>, src: string, activity: Activity,
   trace: (event: string, data?: Record<string, unknown>) => void,
+  recoveryKey?: string,
 ) {
   const [revision, setRevision] = useState(0);
   const pending = useRef<Resume | null>(null);
-  const latest = useRef({ src, activity, trace });
-  latest.current = { src, activity, trace };
+  const key = recoveryKey || src;
+  const latest = useRef({ key, src, activity, trace });
+  latest.current = { key, src, activity, trace };
 
   const stash = useCallback((source = "suspend", playWanted?: boolean) => {
     const video = videoRef.current;
-    const { src, activity, trace } = latest.current;
-    if (!src || !video) return;
-    const previous = pending.current?.src === src ? pending.current : null;
+    const { key, src, activity, trace } = latest.current;
+    if (!key || !video) return;
+    const previous = pending.current?.key === key ? pending.current : null;
+    if (!src && !previous) return;
     const playing = playWanted ?? previous?.playing
       ?? (activity.isActive() && video.readyState >= 2 && !video.error ? !video.paused : activity.isPlayWanted());
     pending.current = {
-      src,
+      key,
       time: previous?.time ?? (Number.isFinite(video.currentTime) ? video.currentTime : 0),
       playing,
       rate: previous?.rate ?? video.playbackRate,
@@ -38,14 +41,14 @@ export function useProxyPlaybackRecovery(
 
   const retry = useCallback((source = "manual", playWanted?: boolean) => {
     const video = videoRef.current;
-    const { src, activity, trace } = latest.current;
-    if (!src || !video) return;
+    const { key, src, activity, trace } = latest.current;
+    if (!src || !key || !video) return;
     // Repeated retries must not replace the saved position with a reset clock.
-    const previous = pending.current?.src === src ? pending.current : null;
+    const previous = pending.current?.key === key ? pending.current : null;
     const playing = playWanted ?? previous?.playing
       ?? (activity.isActive() && video.readyState >= 2 && !video.error ? !video.paused : activity.isPlayWanted());
     pending.current = {
-      src,
+      key,
       time: previous?.time ?? (Number.isFinite(video.currentTime) ? video.currentTime : 0),
       playing,
       rate: previous?.rate ?? video.playbackRate,
@@ -62,7 +65,7 @@ export function useProxyPlaybackRecovery(
   }, [retry]);
 
   const resume = useCallback(() => {
-    if (pending.current?.src !== latest.current.src) pending.current = null;
+    if (pending.current?.key !== latest.current.key) pending.current = null;
     return pending.current;
   }, []);
 
@@ -75,7 +78,9 @@ export function useProxyPlaybackRecovery(
       ? Math.min(snapshot.time, Math.max(0, duration - 0.15)) : snapshot.time;
     try { video.currentTime = time; } catch { return; }
     pending.current = null;
-    video.playbackRate = snapshot.rate;
+    if (Number.isFinite(snapshot.rate) && snapshot.rate > 0 && Math.abs(video.playbackRate - snapshot.rate) > 0.001) {
+      video.playbackRate = snapshot.rate;
+    }
     const { activity, trace } = latest.current;
     // Respect a pause/play made while the replacement source was loading.
     trace("proxy.restored", { time, play_wanted: activity.isPlayWanted() });

@@ -87,7 +87,7 @@ export function usePaginatedList<T>({
       setHasMore(next < state.pages && incoming.length > 0);
     } catch (error) {
       if (version === generation.current) {
-        setErr(error instanceof Error ? error.message : tr("加载失败，请重试"));
+        setErr(error instanceof Error ? error.message : tr("common.failedToLoadPleaseRetry"));
       }
     } finally {
       if (version === generation.current) {

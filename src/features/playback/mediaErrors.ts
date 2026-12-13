@@ -1,40 +1,140 @@
-import { isIos, isLinux } from "../../shared/api/api";
-import { formatErrorWithCode } from "../../shared/api/errorFormat";
+import { formatApiErrorReason, formatErrorWithCode } from "../../shared/api/errorFormat";
 import { tr } from "../../shared/i18n";
 
 export function mediaErrorMessage(error: MediaError | null): string {
   switch (error?.code) {
     case 2:
-      return formatErrorWithCode(tr("网络错误，视频加载失败，请检查网络后重试"), "MEDIA_NET");
+      return formatErrorWithCode(tr("player.networkErrorVideoFailedToLoad"), "MEDIA_NET");
     case 3:
-      return formatErrorWithCode(tr("视频解码失败，请重试"), "MEDIA_DECODE");
+      return formatErrorWithCode(tr("player.videoDecodeErrorPleaseRetry"), "MEDIA_DECODE");
     case 4:
-      return formatErrorWithCode(
-        isLinux
-          ? tr("当前系统缺少 H.264/AAC 解码器，请安装 gstreamer1.0-libav 和 gstreamer1.0-plugins-bad 后重试")
-          : isIos
-            ? tr("视频资源加载失败或格式不受支持，请重试")
-            : tr("当前视频格式不受支持"),
-        "MEDIA_UNSUPPORTED",
-      );
+      // Native media also reports this code for failed resource requests.
+      return formatErrorWithCode(tr("player.videoFailedToLoadPleaseRetry"), "MEDIA_LOAD_FAILED");
     default:
-      return formatErrorWithCode(tr("视频加载失败，请重试"), "MEDIA_ERR");
+      return formatErrorWithCode(tr("player.videoFailedToLoadPleaseRetry"), "MEDIA_ERR");
   }
 }
 
-export function hlsErrorMessage(type: string, code?: number, details?: string): string {
-  if (type === "networkError") {
-    if (code === 403 || code === 451) {
-      return formatErrorWithCode(tr("视频源拒绝访问，可能存在地区或防盗链限制，请切换网络或视频源"), `HTTP_${code}`);
-    }
-    if (code === 404 || code === 410) {
-      return formatErrorWithCode(tr("视频资源不存在或已失效，请切换剧集或视频源"), `HTTP_${code}`);
-    }
-    if (code === 504 || details === "manifestLoadTimeOut") {
-      return formatErrorWithCode(tr("视频源连接超时，可能存在地区或网络限制，请切换网络或视频源"), code === 504 ? "HTTP_504" : "MEDIA_TIMEOUT");
-    }
-    return formatErrorWithCode(tr("视频网络加载失败，请检查线路或重试"), "MEDIA_NET");
+function mediaHttpMessage(status: number): string | null {
+  if (status === 401) {
+    return formatErrorWithCode(tr("player.mediaAuthRequired"), "HTTP_401");
   }
-  if (type === "mediaError") return formatErrorWithCode(tr("视频解码异常，请重试"), "MEDIA_DECODE");
-  return formatErrorWithCode(tr("视频暂时无法播放，请重试"), "MEDIA_ERR");
+  if (status === 403) {
+    return formatErrorWithCode(tr("player.mediaSourceDeniedAccessPossibleRegion"), "HTTP_403");
+  }
+  if (status === 451) {
+    return formatErrorWithCode(tr("player.mediaRegionBlocked"), "HTTP_451");
+  }
+  if (status === 404 || status === 410) {
+    return formatErrorWithCode(tr("player.videoResourceMissingOrExpiredSwitch"), `HTTP_${status}`);
+  }
+  if (status === 429) {
+    return formatErrorWithCode(tr("player.mediaRateLimited"), "HTTP_429");
+  }
+  if (status === 504) {
+    return formatErrorWithCode(tr("player.mediaSourceTimedOutPossibleRegion"), "HTTP_504");
+  }
+  if (status === 500 || status === 502 || status === 503) {
+    return formatErrorWithCode(tr("player.mediaUpstreamServerError"), `HTTP_${status}`);
+  }
+  return null;
+}
+
+function classifyProxyMediaError(proxyError?: string): string | null {
+  const raw = (proxyError ?? "").trim();
+  if (!raw) return null;
+  if (raw.includes("SEC_POLICY_HTTPS_DOWNGRADE")) {
+    return formatApiErrorReason("SEC_POLICY_HTTPS_DOWNGRADE");
+  }
+  if (raw.includes("SEC_POLICY_HTTPS_ONLY")) {
+    return formatApiErrorReason("SEC_POLICY_HTTPS_ONLY");
+  }
+  if (raw.includes("SEC_POLICY_PRIVATE_ADDR") || raw.includes("SEC_POLICY_LOCAL_HOST")) {
+    return formatApiErrorReason("SEC_POLICY_PRIVATE_ADDR");
+  }
+  if (raw.includes("SEC_POLICY_ALLOWLIST")) {
+    return formatApiErrorReason("SEC_POLICY_ALLOWLIST");
+  }
+  if (raw.includes("SEC_POLICY")) {
+    return formatApiErrorReason("SEC_POLICY");
+  }
+  if (raw === "MEDIA_PLAYLIST_HTML" || (raw.includes("not an HLS playlist") && /text\/html|3c21444f|3c68746d|3c48544d/i.test(raw))) {
+    return formatErrorWithCode(tr("player.playlistReturnedHtmlPage"), "MEDIA_PLAYLIST_HTML");
+  }
+  if (raw === "MEDIA_PLAYLIST_INVALID" || raw.includes("not an HLS playlist") || raw.includes("not valid UTF-8") || raw.includes("invalid playlist encoding")) {
+    return formatErrorWithCode(tr("player.playlistFormatInvalid"), "MEDIA_PLAYLIST_INVALID");
+  }
+  if (raw === "MEDIA_UNWRAP_FAILED" || raw.includes("PNG playlist") || raw.includes("PNG segment unwrap")) {
+    return formatErrorWithCode(tr("player.mediaUnwrapFailed"), "MEDIA_UNWRAP_FAILED");
+  }
+  if (raw === "MEDIA_DECRYPT") {
+    return formatErrorWithCode(tr("player.mediaDecryptFailed"), "MEDIA_DECRYPT");
+  }
+  const httpCode = /^(?:HTTP[_\s])(\d{3})\b/.exec(raw);
+  if (httpCode) {
+    const mapped = mediaHttpMessage(Number(httpCode[1]));
+    if (mapped) return mapped;
+  }
+  if (raw.includes("NET_REDIRECT_CROSS_ORIGIN")) {
+    return formatApiErrorReason("NET_REDIRECT_CROSS_ORIGIN");
+  }
+  if (raw.includes("NET_REDIRECT")) {
+    return formatApiErrorReason("NET_REDIRECT");
+  }
+  if (raw === "NET_PROXY") {
+    return formatApiErrorReason("NET_PROXY");
+  }
+  if (raw.includes("NET_TIMEOUT")) {
+    return formatErrorWithCode(tr("player.mediaSourceTimedOutPossibleRegion"), "NET_TIMEOUT");
+  }
+  if (raw.includes("NET_DNS")) {
+    return formatApiErrorReason("NET_DNS");
+  }
+  if (raw === "NET_TLS") {
+    return formatApiErrorReason("NET_TLS");
+  }
+  return null;
+}
+
+export function hlsErrorMessage(type: string, code?: number, details?: string, proxyError?: string): string {
+  const fromProxy = classifyProxyMediaError(proxyError);
+  if (fromProxy) return fromProxy;
+  if (type === "networkError") {
+    if (typeof code === "number" && code !== 502) {
+      const byStatus = mediaHttpMessage(code);
+      if (byStatus) return byStatus;
+    }
+    if (
+      details === "manifestLoadTimeOut" ||
+      details === "levelLoadTimeOut" ||
+      details === "fragLoadTimeOut" ||
+      details === "keyLoadTimeOut"
+    ) {
+      return formatErrorWithCode(tr("player.mediaSourceTimedOutPossibleRegion"), "MEDIA_TIMEOUT");
+    }
+    if (
+      details === "manifestParsingError" ||
+      details === "levelParsingError" ||
+      details === "levelEmptyError"
+    ) {
+      return formatErrorWithCode(tr("player.playlistFormatInvalid"), "MEDIA_PLAYLIST_INVALID");
+    }
+    if (details === "keyLoadError") {
+      return formatErrorWithCode(tr("player.mediaKeyLoadFailed"), "MEDIA_KEY_ERROR");
+    }
+    if (details === "fragLoadError") {
+      return formatErrorWithCode(tr("player.mediaSegmentLoadFailed"), "MEDIA_SEG_NET");
+    }
+    return formatErrorWithCode(tr("player.videoNetworkErrorCheckLineOr"), "MEDIA_NET");
+  }
+  if (type === "mediaError") {
+    if (details === "manifestIncompatibleCodecsError" || details === "bufferAddCodecError") {
+      return formatErrorWithCode(tr("player.mediaCodecUnsupported"), "MEDIA_CODEC");
+    }
+    if (details === "fragDecryptError") {
+      return formatErrorWithCode(tr("player.mediaDecryptFailed"), "MEDIA_DECRYPT");
+    }
+    return formatErrorWithCode(tr("player.videoDecodingErrorPleaseRetry"), "MEDIA_DECODE");
+  }
+  return formatErrorWithCode(tr("player.videoCannotBePlayedRightNow"), "MEDIA_ERR");
 }

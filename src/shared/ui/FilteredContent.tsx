@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useContentPreferences } from "../model/contentPreferences";
 import { Button } from "./ios/controls";
 import { tr } from "../i18n";
@@ -11,18 +11,30 @@ export function FilteredContent<T extends { tags?: readonly string[] }>({ items,
   const [reveal, setReveal] = useState<{ revision: number; scope: string | number } | null>(null);
   const expanded = reveal?.revision === revision && reveal.scope === scopeKey;
   // Discard the old reveal, so navigating away and back never resurrects it.
-  if (reveal && !expanded) setReveal(null);
-  const allowed = items.filter(item => !blockReason(item.tags));
-  const hidden = items.length - allowed.length;
+  useEffect(() => {
+    if (reveal && !expanded) setReveal(null);
+  }, [reveal, expanded]);
+  const { allowed, hidden } = useMemo(() => {
+    let hiddenCount = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      if (blockReason(items[i].tags)) hiddenCount += 1;
+    }
+    if (hiddenCount === 0) return { allowed: items, hidden: 0 };
+    const next: T[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      if (!blockReason(items[i].tags)) next.push(items[i]);
+    }
+    return { allowed: next, hidden: hiddenCount };
+  }, [items, revision, blockReason]);
   if (!hidden) return <>{children(items)}</>;
   return <>
     <div className={`mb-3 rounded-(--r-md) bg-s2 px-3 py-2 text-[13px] ${className}`} data-content-filter>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p role="status" className="text-mut">{expanded ? tr("临时显示 {0} 项已屏蔽内容", hidden) : tr("已隐藏 {0} 项", hidden)}</p>
+        <p role="status" className="text-mut">{expanded ? tr("shared.temporarilyShowBlockedItems", hidden) : tr("shared.itemsHidden", hidden)}</p>
         <Button style={{ minBlockSize: 44 }} aria-expanded={expanded} onClick={() => setReveal(expanded ? null : { revision, scope: scopeKey })}
-          className="min-h-11 px-3 text-primary">{expanded ? tr("恢复隐藏") : tr("临时展开")}</Button>
+          className="min-h-11 px-3 text-primary">{expanded ? tr("shared.resumeBlocking") : tr("shared.showTemporarily")}</Button>
       </div>
-      {!expanded && !allowed.length && <p className="mt-1 text-mut">{tr("已加载内容均被屏蔽，可临时展开或手动加载更多。")}</p>}
+      {!expanded && !allowed.length && <p className="mt-1 text-mut">{tr("shared.allLoadedItemsAreBlockedExpand")}</p>}
     </div>
     {children(expanded ? items : allowed)}
   </>;

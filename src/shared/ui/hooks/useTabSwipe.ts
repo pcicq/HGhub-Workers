@@ -59,10 +59,20 @@ export function useTabSwipe<T extends HTMLElement>({
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
+    let cachedEdgeHost: Element | null | undefined;
+    const getEdgeHost = () => {
+      if (cachedEdgeHost === undefined || (cachedEdgeHost && !cachedEdgeHost.isConnected)) {
+        cachedEdgeHost = root.closest(`[${EDGE_BACK_ATTR}]`);
+      }
+      return cachedEdgeHost;
+    };
     const canStart = (target: EventTarget | null) => target instanceof Element &&
       !target.closest(current.current.ignoreSelector);
 
+    let moveAttached = false;
     const detachMove = () => {
+      if (!moveAttached) return;
+      moveAttached = false;
       root.removeEventListener("touchmove", move);
       root.removeEventListener("touchend", finish);
       root.removeEventListener("touchcancel", cancel);
@@ -71,16 +81,31 @@ export function useTabSwipe<T extends HTMLElement>({
     const begin = (event: TouchEvent) => {
       // A new user touch is a deliberate interaction, never the trailing synthetic click of a previous swipe.
       clearClickSuppression();
-      if (current.current.tabCount <= 1 || event.touches.length !== 1) { touchStart.current = null; return; }
+      if (current.current.tabCount <= 1 || event.touches.length !== 1) {
+        touchStart.current = null;
+        detachMove();
+        return;
+      }
       const touch = event.touches[0];
-      if (!canStart(event.target)) { touchStart.current = null; return; }
+      if (!canStart(event.target)) {
+        touchStart.current = null;
+        detachMove();
+        return;
+      }
       // 起手落在子页左缘返回热区时让给 useEdgeSwipeBack，避免返回与切换分类同时触发。
-      const edgeHost = root.closest(`[${EDGE_BACK_ATTR}]`);
-      if (edgeHost && touch.clientX - edgeHost.getBoundingClientRect().left <= EDGE_BACK_ZONE_PX) { touchStart.current = null; return; }
+      const edgeHost = getEdgeHost();
+      if (edgeHost && touch.clientX - edgeHost.getBoundingClientRect().left <= EDGE_BACK_ZONE_PX) {
+        touchStart.current = null;
+        detachMove();
+        return;
+      }
       touchStart.current = { x: touch.clientX, y: touch.clientY, lastX: touch.clientX, lastY: touch.clientY, axis: null };
-      root.addEventListener("touchmove", move, { passive: false });
-      root.addEventListener("touchend", finish, { passive: true });
-      root.addEventListener("touchcancel", cancel, { passive: true });
+      if (!moveAttached) {
+        moveAttached = true;
+        root.addEventListener("touchmove", move, { passive: false });
+        root.addEventListener("touchend", finish, { passive: true });
+        root.addEventListener("touchcancel", cancel, { passive: true });
+      }
     };
     const move = (event: TouchEvent) => {
       const gesture = touchStart.current;
@@ -94,6 +119,7 @@ export function useTabSwipe<T extends HTMLElement>({
         if (Math.abs(dx) > Math.abs(dy) * AXIS_RATIO) gesture.axis = "x";
         else if (Math.abs(dy) > Math.abs(dx)) {
           gesture.axis = "y";
+          touchStart.current = null;
           detachMove();
           return;
         }

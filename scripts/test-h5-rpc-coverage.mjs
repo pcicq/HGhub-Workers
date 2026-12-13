@@ -30,7 +30,7 @@ function walk(dir) {
 // 避免把 activity.pause("proxy_restore")、setTab("home") 之类当成命令。
 const CALL_RE = /\b(?:call|invokeCompat|invoke)\b/g;
 const ARG_RE = /^[\s\S]{0,600}?\(\s*"([a-z0-9_:|]+)"/;
-const COMMAND_NAME = /^(api_|line_|proxy_|playback_log_|set_|plugin:|app_boot$|security_set$|net_diag$|cache_clear$|check_update$|open_url$|debug_log$)/;
+const COMMAND_NAME = /^(api_|line_|proxy_|playback_log_|source_|i18n_|set_|plugin:|app_boot$|security_set$|net_diag$|cache_clear$|check_update$|open_url$|debug_log$)/;
 const used = new Set();
 for (const file of walk("src")) {
   const source = read(file);

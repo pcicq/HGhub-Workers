@@ -6,6 +6,48 @@ if (!("globalThis" in window)) {
   Object.defineProperty(window, "globalThis", { value: window, configurable: true, writable: true });
 }
 
+if (!Object.values) {
+  Object.defineProperty(Object, "values", {
+    configurable: true, writable: true,
+    value(target: Record<string, unknown>) {
+      if (target == null) throw new TypeError("Cannot convert undefined or null to object");
+      const obj = Object(target) as Record<string, unknown>;
+      return Object.keys(obj).map(key => obj[key]);
+    },
+  });
+}
+
+if (!Object.entries) {
+  Object.defineProperty(Object, "entries", {
+    configurable: true, writable: true,
+    value(target: Record<string, unknown>) {
+      if (target == null) throw new TypeError("Cannot convert undefined or null to object");
+      const obj = Object(target) as Record<string, unknown>;
+      return Object.keys(obj).map(key => [key, obj[key]] as [string, unknown]);
+    },
+  });
+}
+
+if (!Object.getOwnPropertyDescriptors) {
+  Object.defineProperty(Object, "getOwnPropertyDescriptors", {
+    configurable: true, writable: true,
+    value(target: object) {
+      if (target == null) throw new TypeError("Cannot convert undefined or null to object");
+      const obj = Object(target);
+      const out: Record<PropertyKey, PropertyDescriptor> = {};
+      const define = (key: PropertyKey) => {
+        const descriptor = Object.getOwnPropertyDescriptor(obj, key);
+        if (descriptor !== undefined) {
+          Object.defineProperty(out, key, { value: descriptor, enumerable: true, configurable: true, writable: true });
+        }
+      };
+      Object.getOwnPropertyNames(obj).forEach(define);
+      if (Object.getOwnPropertySymbols) Object.getOwnPropertySymbols(obj).forEach(define);
+      return out;
+    },
+  });
+}
+
 if (!Object.fromEntries) {
   Object.defineProperty(Object, "fromEntries", {
     configurable: true, writable: true,
@@ -16,6 +58,20 @@ if (!Object.fromEntries) {
         Object.defineProperty(result, key, { value, enumerable: true, configurable: true, writable: true });
       }
       return result;
+    },
+  });
+}
+
+if (!Promise.prototype.finally) {
+  Object.defineProperty(Promise.prototype, "finally", {
+    configurable: true, writable: true,
+    value<T>(this: Promise<T>, onFinally?: (() => void) | null): Promise<T> {
+      if (typeof onFinally !== "function") return this.then(undefined, undefined);
+      const Ctor = (this.constructor as PromiseConstructor) || Promise;
+      return this.then(
+        value => Ctor.resolve(onFinally()).then(() => value),
+        reason => Ctor.resolve(onFinally()).then(() => { throw reason; }),
+      );
     },
   });
 }
@@ -58,6 +114,161 @@ if (!Array.prototype.flatMap) {
       return Array.prototype.map.call(this, callback, thisArg).flat();
     },
   });
+}
+
+if (!String.prototype.padStart) {
+  Object.defineProperty(String.prototype, "padStart", {
+    configurable: true, writable: true,
+    value(this: string, targetLength: number, padString?: string) {
+      if (this == null) throw new TypeError("String.prototype.padStart called on null or undefined");
+      const str = String(this);
+      const maxLength = Math.floor(Number(targetLength)) || 0;
+      if (str.length >= maxLength) return str;
+      const pad = padString === undefined ? " " : String(padString);
+      if (pad === "") return str;
+      const fillLen = maxLength - str.length;
+      return pad.repeat(Math.ceil(fillLen / pad.length)).slice(0, fillLen) + str;
+    },
+  });
+}
+
+if (!String.prototype.padEnd) {
+  Object.defineProperty(String.prototype, "padEnd", {
+    configurable: true, writable: true,
+    value(this: string, targetLength: number, padString?: string) {
+      if (this == null) throw new TypeError("String.prototype.padEnd called on null or undefined");
+      const str = String(this);
+      const maxLength = Math.floor(Number(targetLength)) || 0;
+      if (str.length >= maxLength) return str;
+      const pad = padString === undefined ? " " : String(padString);
+      if (pad === "") return str;
+      const fillLen = maxLength - str.length;
+      return str + pad.repeat(Math.ceil(fillLen / pad.length)).slice(0, fillLen);
+    },
+  });
+}
+
+if (!String.prototype.trimStart) {
+  const legacyTrimLeft = (String.prototype as unknown as { trimLeft?: () => string }).trimLeft;
+  if (typeof legacyTrimLeft === "function") {
+    Object.defineProperty(String.prototype, "trimStart", { configurable: true, writable: true, value: legacyTrimLeft });
+  }
+}
+
+if (!String.prototype.trimEnd) {
+  const legacyTrimRight = (String.prototype as unknown as { trimRight?: () => string }).trimRight;
+  if (typeof legacyTrimRight === "function") {
+    Object.defineProperty(String.prototype, "trimEnd", { configurable: true, writable: true, value: legacyTrimRight });
+  }
+}
+
+if (!String.prototype.matchAll) {
+  Object.defineProperty(String.prototype, "matchAll", {
+    configurable: true, writable: true,
+    value(this: string, pattern: RegExp | string): IterableIterator<RegExpExecArray> {
+      const input = String(this);
+      let source: string;
+      let flags: string;
+      let startIndex = 0;
+      if (pattern instanceof RegExp) {
+        if (!pattern.global) throw new TypeError("String.prototype.matchAll called with a non-global RegExp argument");
+        source = pattern.source;
+        flags = pattern.flags;
+        startIndex = pattern.lastIndex;
+      } else {
+        source = String(pattern);
+        flags = "g";
+      }
+      const matcher = new RegExp(source, flags);
+      matcher.lastIndex = startIndex;
+      const iterator: IterableIterator<RegExpExecArray> = {
+        [Symbol.iterator]() { return iterator; },
+        next(): IteratorResult<RegExpExecArray> {
+          const match = matcher.exec(input);
+          if (!match) return { value: undefined, done: true };
+          if (match[0] === "") matcher.lastIndex += 1;
+          return { value: match, done: false };
+        },
+      };
+      return iterator;
+    },
+  });
+}
+
+// Chromium 51-57 ships IntersectionObserver without Entry.prototype.isIntersecting.
+if (
+  typeof IntersectionObserverEntry !== "undefined" &&
+  !("isIntersecting" in IntersectionObserverEntry.prototype)
+) {
+  Object.defineProperty(IntersectionObserverEntry.prototype, "isIntersecting", {
+    configurable: true,
+    get(this: IntersectionObserverEntry) {
+      return this.intersectionRatio > 0;
+    },
+  });
+}
+
+// Chromium < 66 lacks AbortController / AbortSignal (used by TV data loaders and hls.js).
+if (typeof window.AbortController === "undefined") {
+  type AbortListener = { listener: EventListenerOrEventListenerObject; once: boolean };
+  const makeAbortError = () => {
+    try { return new DOMException("The operation was aborted.", "AbortError"); }
+    catch {
+      const err = new Error("The operation was aborted.");
+      err.name = "AbortError";
+      return err;
+    }
+  };
+  class LegacyAbortSignal {
+    aborted = false;
+    reason: unknown = undefined;
+    onabort: ((event: Event) => void) | null = null;
+    private listeners: AbortListener[] = [];
+    addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
+      if (type !== "abort" || !listener) return;
+      if (this.listeners.some(entry => entry.listener === listener)) return;
+      this.listeners.push({ listener, once: Boolean(options && typeof options === "object" && options.once) });
+    }
+    removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
+      if (type !== "abort" || !listener) return;
+      this.listeners = this.listeners.filter(entry => entry.listener !== listener);
+    }
+    dispatchEvent(event: Event): boolean {
+      if (event.type !== "abort") return true;
+      if (typeof this.onabort === "function") {
+        try { this.onabort.call(this, event); } catch { /* ignore */ }
+      }
+      const snapshot = this.listeners.slice();
+      for (const entry of snapshot) {
+        if (entry.once) this.removeEventListener("abort", entry.listener);
+        try {
+          if (typeof entry.listener === "function") entry.listener.call(this, event);
+          else entry.listener.handleEvent(event);
+        } catch { /* ignore */ }
+      }
+      return true;
+    }
+    throwIfAborted() {
+      if (this.aborted) throw this.reason;
+    }
+  }
+  class LegacyAbortController {
+    readonly signal = new LegacyAbortSignal();
+    abort(reason?: unknown) {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      this.signal.reason = reason !== undefined ? reason : makeAbortError();
+      let event: Event;
+      try { event = new Event("abort"); }
+      catch {
+        event = document.createEvent("Event");
+        event.initEvent("abort", false, false);
+      }
+      this.signal.dispatchEvent(event);
+    }
+  }
+  Object.defineProperty(window, "AbortSignal", { value: LegacyAbortSignal, configurable: true, writable: true });
+  Object.defineProperty(window, "AbortController", { value: LegacyAbortController, configurable: true, writable: true });
 }
 
 if (!window.queueMicrotask) {
@@ -114,16 +325,20 @@ if (!mediaQueryPrototype.addEventListener && mediaQueryPrototype.addListener) {
 }
 
 // Some vendor WebViews omit ResizeObserver despite reporting a recent Chrome
-// version. Only those engines use this bounded, visible-page size observer.
+// version. Only those engines use this resize-driven + low-frequency fallback observer.
 if (!window.ResizeObserver) {
+  const IDLE_POLL_MS = 1500;
+  const RESIZE_DEBOUNCE_MS = 60;
   class LegacyResizeObserver {
     private elements = new Map<Element, { width: number; height: number }>();
     private timer: ReturnType<typeof setTimeout> | undefined;
+    private listening = false;
     constructor(private callback: ResizeObserverCallback) {}
     observe(target: Element) {
       if (this.elements.has(target)) return;
       this.elements.set(target, { width: -1, height: -1 });
-      if (!this.timer) this.timer = setTimeout(this.measure, 0);
+      this.attachListeners();
+      this.schedule(0);
     }
     unobserve(target: Element) {
       this.elements.delete(target);
@@ -131,8 +346,35 @@ if (!window.ResizeObserver) {
     }
     disconnect() {
       clearTimeout(this.timer); this.timer = undefined;
+      this.detachListeners();
       this.elements.clear();
     }
+    private attachListeners() {
+      if (this.listening) return;
+      this.listening = true;
+      window.addEventListener("resize", this.onResize, { passive: true });
+      window.addEventListener("orientationchange", this.onResize, { passive: true });
+      document.addEventListener("visibilitychange", this.onVisibility);
+    }
+    private detachListeners() {
+      if (!this.listening) return;
+      this.listening = false;
+      window.removeEventListener("resize", this.onResize);
+      window.removeEventListener("orientationchange", this.onResize);
+      document.removeEventListener("visibilitychange", this.onVisibility);
+    }
+    private schedule(delay: number) {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(this.measure, delay);
+    }
+    private onResize = () => {
+      if (!this.elements.size) return;
+      this.schedule(RESIZE_DEBOUNCE_MS);
+    };
+    private onVisibility = () => {
+      if (!this.elements.size || document.visibilityState === "hidden") return;
+      this.schedule(RESIZE_DEBOUNCE_MS);
+    };
     private measure = () => {
       this.timer = undefined;
       if (!this.elements.size) return;
@@ -150,7 +392,7 @@ if (!window.ResizeObserver) {
           catch (error) { setTimeout(() => { throw error; }, 0); }
         }
       }
-      if (this.elements.size) this.timer = setTimeout(this.measure, 250);
+      if (this.elements.size) this.timer = setTimeout(this.measure, IDLE_POLL_MS);
     };
   }
   window.ResizeObserver = LegacyResizeObserver as unknown as typeof ResizeObserver;
@@ -163,11 +405,24 @@ declare global {
 }
 
 function detectFlexGap() {
-  // Flexbox gap has shipped unconditionally since Chromium 84; skip the synchronous
-  // DOM layout reflow on modern Chromium/WebView2 while keeping the measured check
-  // for Safari, vendor WebViews, and legacy Chromium 66-84 targets.
-  const chrome = /(?:Chrome|Chromium)\/(\d+)/.exec(navigator.userAgent);
-  if (chrome && Number(chrome[1]) >= 85) return;
+  // Flexbox gap shipped unconditionally in Chromium 84+, Firefox 63+, Safari 14.1+ /
+  // iOS 14.5+ / WebKitGTK 2.32+ (alongside `inset: 0` and before `aspect-ratio: 1`).
+  // Skip the synchronous DOM layout reflow on modern engines while keeping the
+  // measured probe for Safari 13-14.0, legacy WebViews, and Chromium 66-84 targets.
+  const ua = navigator.userAgent;
+  const chrome = /(?:Chrome|Chromium)\/(\d+)/.exec(ua);
+  if (chrome) {
+    if (Number(chrome[1]) >= 85) return;
+  } else {
+    const firefox = /Firefox\/(\d+)/.exec(ua);
+    if (firefox && Number(firefox[1]) >= 63) return;
+    const safariVer = /Version\/(\d+)\.(\d+).*Safari\//.exec(ua);
+    if (safariVer && (Number(safariVer[1]) > 14 || (Number(safariVer[1]) === 14 && Number(safariVer[2]) >= 1))) return;
+    const iosOs = /(?:iPhone |CPU )OS (\d+)[_.](\d+)/.exec(ua);
+    if (iosOs && (Number(iosOs[1]) > 14 || (Number(iosOs[1]) === 14 && Number(iosOs[2]) >= 5))) return;
+  }
+  if (typeof CSS !== "undefined" && typeof CSS.supports === "function"
+    && (CSS.supports("inset", "0") || CSS.supports("aspect-ratio", "1"))) return;
   const probe = document.createElement("div");
   probe.style.cssText = "position:absolute;left:-9999px;display:flex;flex-direction:column;row-gap:1px;visibility:hidden";
   probe.appendChild(document.createElement("div"));

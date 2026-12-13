@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { isMobile } from "../../shared/api/api";
 import { registerOverlayBack } from "../../shared/lib/back";
+import { setMobileImmersive, setMobileOrientation } from "../../shared/lib/mobileOrientation";
 import {
   exitDocumentFullscreen, getFullscreenElement, onFullscreenChange,
   preferTauriWindowFullscreen, requestElementFullscreen, setTauriWindowFullscreen,
@@ -159,30 +159,35 @@ export function useInlinePlayerFullscreen({ active, src, scopeKey, videoRef, act
     });
   }, [active, fallback, host, src, videoRef]);
 
+  const lockedOrientationRef = useRef(false);
   const full = active && (fallback || nativeFull);
   useEffect(() => {
     if (!isMobile || !full) return;
-    let locked = false;
+    setMobileImmersive(true);
+    return () => {
+      setMobileImmersive(false);
+      if (lockedOrientationRef.current) {
+        lockedOrientationRef.current = false;
+        setMobileOrientation(false);
+      }
+    };
+  }, [full]);
+
+  useEffect(() => {
+    if (!isMobile || !full) return;
     const syncOrientation = () => {
       const v = videoRef.current;
       if (!v || v.videoHeight <= 0 || v.videoWidth <= v.videoHeight) return;
-      locked = true;
-      try { void invoke("set_orientation", { landscape: true }).catch(() => {}); } catch { /* ignore */ }
-      try {
-        (screen.orientation as unknown as { lock?: (o: string) => Promise<void> })?.lock?.("landscape")?.catch(() => {});
-      } catch { /* ignore */ }
+      if (lockedOrientationRef.current) return;
+      if (typeof window !== "undefined" && window.innerWidth > window.innerHeight) return;
+      lockedOrientationRef.current = true;
+      setMobileOrientation(true);
     };
     syncOrientation();
     const v = videoRef.current;
     v?.addEventListener("loadedmetadata", syncOrientation);
     return () => {
       v?.removeEventListener("loadedmetadata", syncOrientation);
-      if (locked) {
-        try { void invoke("set_orientation", { landscape: false }).catch(() => {}); } catch { /* ignore */ }
-        try {
-          (screen.orientation as unknown as { unlock?: () => void })?.unlock?.();
-        } catch { /* ignore */ }
-      }
     };
   }, [full, src, videoRef]);
 

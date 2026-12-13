@@ -240,11 +240,13 @@ export default function QrCode({
   size = 188,
   className,
   quietZone = 2,
+  ariaLabel,
 }: {
   value: string;
   size?: number;
   className?: string;
   quietZone?: number;
+  ariaLabel?: string;
 }) {
   const q = Math.max(0, Math.floor(quietZone));
   const { modules, path } = useMemo(() => {
@@ -270,7 +272,7 @@ export default function QrCode({
       viewBox={`0 0 ${modules} ${modules}`}
       shapeRendering="crispEdges"
       role="img"
-      aria-label={value}
+      aria-label={ariaLabel ?? value}
       className={className}
       style={{ display: "block", borderRadius: 12, background: "#fff" }}
     >

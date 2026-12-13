@@ -22,15 +22,13 @@ const edit = (path, fn) => {
   }
 };
 
-/* 1. api.ts：吸收上游版本后，重新注入 H5 的 /hg 同源网关分支 */
+/* 1. api.ts：吸收上游版本后，重新注入 H5 的 /hg 同源网关分支。
+ *    上游 import 形如 `invoke, type Channel`，不能只匹配 `invoke }`，用兜底插入。 */
 edit("src/shared/api/api.ts", (s) => {
-  if (!s.includes('from "../../transport"')) {
-    s = s.replace(
-      'import { invoke } from "@tauri-apps/api/core";',
-      'import { invoke } from "@tauri-apps/api/core";\nimport { isH5 } from "../../transport";',
-    );
+  if (!/import\s*\{[^}]*\bisH5\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/transport["']/.test(s)) {
+    s = `import { isH5 } from "../../transport";\n${s}`;
   }
-  if (!/isH5\s*\n?\s*\?\s*"\/hg"/.test(s)) {
+  if (!/export const LOCAL\s*=\s*isH5/.test(s)) {
     s = s.replace(
       /export const LOCAL\s*=\s*[^;]+;/,
       'export const LOCAL = isH5\n  ? "/hg"\n  : isMacos || isIos || isHarmony ? "hg://localhost" : isLinux ? "http://127.0.0.1:17650" : "http://hg.localhost";',
@@ -51,45 +49,76 @@ edit("src/features/settings/Settings.tsx", (s) =>
 );
 
 /* 4. Profile.tsx：H5 桌面没有 DesktopRail，设置入口必须放在「我的」页。
- *    扫一扫依赖仅移动端渲染的 TvQrSyncModal，保持 isMobile 条件。 */
+ *    v3.8.2 桌面分支只有标题，没有设置按钮，补一个；移动端上游已有，保持不动。 */
 edit("src/features/account/Profile.tsx", (s) => {
-  if (!s.includes('from "../../transport"')) {
+  if (!/import\s*\{[^}]*\bisH5\b[^}]*\}\s*from\s*["']\.\.\/\.\.\/transport["']/.test(s)) {
     s = s.replace(
-      'import { api, APP_VERSION, fmt, isMobile, platform } from "../../shared/api/api";',
-      'import { api, APP_VERSION, fmt, isMobile, platform } from "../../shared/api/api";\nimport { isH5 } from "../../transport";',
+      'import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared/api/api";',
+      'import { api, APP_VERSION, fmt, fmtTime, isMobile, platform } from "../../shared/api/api";\nimport { isH5 } from "../../transport";',
     );
   }
-  const mobileScanBlock = `        {isMobile && (
-          <div className="ml-auto flex items-center gap-2">
-            <Button onClick={() => setScanOpen(true)} aria-label={tr("扫一扫")}
-              className="ios-icon-button">
-              <IScan size={17} strokeWidth={1.7} />
-            </Button>
-            <Button onClick={() => push({ kind: "settings" })} aria-label={tr("设置")}
-              className="ios-icon-button">
-              <ISettingsF size={19} />
-            </Button>
-          </div>
-        )}`;
-  const h5Block = `        {/* H5 桌面无 DesktopRail，设置入口放在「我的」页；扫一扫依赖移动弹层 */}
-        {(isMobile || isH5) && (
-          <div className="ml-auto flex items-center gap-2">
-            {isMobile && (
-              <Button onClick={() => setScanOpen(true)} aria-label={tr("扫一扫")}
-                className="ios-icon-button">
-                <IScan size={17} strokeWidth={1.7} />
+  // 桌面分支补 H5 设置入口（isMobile=false 的桌面端，含 H5 桌面）
+  const marker = `            <h1 className="ios-page-title text-on">{tr("nav.profile")}</h1>
+            {compactDesktop && !user && (`;
+  const injection = `            <h1 className="ios-page-title text-on">{tr("nav.profile")}</h1>
+            {/* H5 桌面无 DesktopRail，设置入口放在「我的」页 */}
+            {isH5 && (
+              <Button onClick={() => push({ kind: "settings" })} aria-label={tr("nav.settings")}
+                className="ml-auto inline-flex items-center justify-center h-9 w-9 rounded-full pressable">
+                <ISettingsF size={19} />
               </Button>
             )}
-            <Button onClick={() => push({ kind: "settings" })} aria-label={tr("设置")}
-              className="ios-icon-button">
-              <ISettingsF size={19} />
-            </Button>
-          </div>
-        )}`;
-  return s.replace(mobileScanBlock, h5Block);
+            {compactDesktop && !user && (`;
+  if (s.includes(marker) && !s.includes('{isH5 && (\n              <Button onClick={() => push({ kind: "settings" })}')) {
+    s = s.replace(marker, injection);
+  }
+  return s;
 });
 
-/* 5. examples 资源：上游 demoSource.ts 依赖，同步脚本只搬 src/ */
+/* 4b. main.tsx：H5 网关探针失败时给出可见提示，避免只留下空白页面。
+ *     v3.8.2 上游 main 用 runtimeDiagnostics 替代了本地的调试日志，但 probeH5 是 H5 独有。 */
+edit("src/main.tsx", (s) => {
+  if (s.includes("showH5Error")) return s;
+  if (!/import\s*\{[^}]*\bisH5\b[^}]*\}\s*from\s*["']\.\/transport["']/.test(s)) {
+    s = s.replace(
+      'import { hasAcceptedAgreement } from "./shared/storage/usageAgreement";',
+      'import { hasAcceptedAgreement } from "./shared/storage/usageAgreement";\nimport { isH5, probeH5 } from "./transport";',
+    );
+  }
+  const helper = `
+/** H5 网关探针失败时给出可见提示，避免只留下空白页面 */
+function showH5Error(message: string) {
+  console.error("[h5]", message);
+  const box = document.createElement("div");
+  box.setAttribute("role", "alert");
+  box.style.cssText = "position:fixed;z-index:9999;left:50%;top:16px;transform:translateX(-50%);" +
+    "max-width:min(92vw,520px);padding:12px 16px;border-radius:12px;background:#2a1416;color:#ffd9d9;" +
+    "border:1px solid #6b2b2b;font:13px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;" +
+    "box-shadow:0 8px 30px rgba(0,0,0,.4)";
+  box.textContent = \`H5 渠道不可用：\${message}\`;
+  document.body.appendChild(box);
+}
+if (isH5) void probeH5().catch((error: unknown) => showH5Error(String(error)));
+`;
+  const anchor = "const loadAcceptedApp = () => import(\"./app/AcceptedApp\");";
+  if (s.includes(anchor)) s = s.replace(anchor, helper + "\n" + anchor);
+  return s;
+});
+
+/* 5. i18n 语言包：上游 packs.ts 从 src/shared/i18n/ 相对引用 ../../../i18n/packs/*.json，
+ *    该目录在 src/ 外，同步脚本搬不到，单独从 tag 取。 */
+for (const name of ["zh-CN.json", "zh-TW.json", "en.json", "th.json"]) {
+  const rel = `i18n/packs/${name}`;
+  const full = join(root, rel);
+  if (!existsSync(full)) {
+    mkdirSync(dirname(full), { recursive: true });
+    const data = execFileSync("git", ["show", `${config.ref}:${rel}`], { cwd: root });
+    writeFileSync(full, data);
+    changed.push(rel);
+  }
+}
+
+/* 6. examples 资源：上游 demoSource.ts 依赖，同步脚本只搬 src/ */
 for (const name of ["manifest.json", "source.js"]) {
   const rel = `examples/sources/demo-offline/${name}`;
   const full = join(root, rel);
@@ -101,10 +130,15 @@ for (const name of ["manifest.json", "source.js"]) {
   }
 }
 
-/* 6. 依赖提示：jsqr 被 qrDecode.ts 引用，需手工安装（避免脚本联网） */
+/* 7. 依赖提示：上游新增依赖需手工安装（避免脚本联网） */
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-if (!pkg.dependencies?.jsqr && existsSync(join(root, "src/shared/lib/qrDecode.ts"))) {
-  console.warn("依赖缺失：src/shared/lib/qrDecode.ts 需要 jsqr，请执行 corepack pnpm add jsqr");
+for (const [dep, reason] of [
+  ["jsqr", "src/shared/lib/qrDecode.ts"],
+  ["@material/material-color-utilities", "src/shared/lib/dynamicColor.ts"],
+]) {
+  if (!pkg.dependencies?.[dep] && existsSync(join(root, reason))) {
+    console.warn(`依赖缺失：${reason} 需要 ${dep}，请执行 corepack pnpm add ${dep}`);
+  }
 }
 
 console.log(changed.length

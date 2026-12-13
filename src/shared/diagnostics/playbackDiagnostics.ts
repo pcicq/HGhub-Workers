@@ -2,18 +2,42 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import type Hls from "hls.js";
 import type { FragBufferedData, FragLoadedData, FragLoadingData, HlsListeners } from "hls.js";
-import { N_ } from "../i18n";
-import { copyText } from "../lib/clipboard";
+import { N_, tr, trDynamic } from "../i18n";
 
 let registeredHlsVersion: string | null = null;
 export function registerHlsVersion(version: string) {
   registeredHlsVersion = version;
 }
 
+export const DEFAULT_LOG_LIMIT_MB = 4;
+export const LOG_LIMIT_TIERS = [4, 8, 16, 32, 0] as const;
+
 type Data = Record<string, unknown>;
-type Status = { enabled: boolean; path: string | null; error: string | null };
+type RawStatus = {
+  enabled: boolean;
+  path: string | null;
+  error: string | null;
+  limitMb?: number;
+  unlimited?: boolean;
+  usedBytes?: number;
+  limitBytes?: number;
+};
+export type PlaybackLogStatus = {
+  enabled: boolean;
+  path: string | null;
+  error: string | null;
+  limitMb: number;
+  unlimited: boolean;
+  usedBytes: number;
+  limitBytes: number;
+};
+export type ClearPlaybackLogResult = {
+  freedBytes: number;
+  remainingBytes: number;
+  status: PlaybackLogStatus;
+};
 type Entry = { event: string; data: Data };
-type Snapshot = Status & { ready: boolean; pending: boolean };
+type Snapshot = PlaybackLogStatus & { ready: boolean; pending: boolean };
 export type FullLogExport = {
   filename: string;
   path: string | null;
@@ -30,7 +54,7 @@ export type NativeExportResult = {
   outcome: string;
   detail: string | null;
 };
-export type ShareLogResult = {
+export type ExportLogResult = {
   method: "share" | "reveal" | "download" | "saved" | "cancelled";
   filename: string;
   path: string | null;
@@ -40,73 +64,222 @@ export type ShareLogResult = {
 
 // Separate transport also lets browser regressions verify diagnostics without Tauri or upstream.
 export const playbackLogApi = {
-  status: () => invoke<Status>("playback_log_status"),
-  set: (enabled: boolean) => invoke<Status>("playback_log_set", { enabled }),
+  status: () => invoke<RawStatus>("playback_log_status"),
+  set: (enabled: boolean) => invoke<RawStatus>("playback_log_set", { enabled }),
+  setLimit: (limitMb: number) => invoke<RawStatus>("playback_log_set_limit", { limitMb }),
+  clear: () => invoke<{ freedBytes: number; remainingBytes: number; status: RawStatus }>("playback_log_clear"),
   write: (entries: Entry[]) => invoke<void>("playback_log_write", { entries }),
-  read: () => invoke<string>("playback_log_read"),
   exportFull: (reveal = false, title?: string) => invoke<FullLogExport>("playback_log_export_full", { reveal, title }),
   revealExport: (title?: string) => invoke<NativeExportResult | boolean>("playback_log_reveal_export", { title }),
 };
-let state: Snapshot = { enabled: false, path: null, error: null, ready: false, pending: false };
+
+function normalizeStatus(raw: RawStatus): PlaybackLogStatus {
+  const limitMb = typeof raw.limitMb === "number" && Number.isFinite(raw.limitMb) && raw.limitMb >= 0
+    ? Math.round(raw.limitMb)
+    : DEFAULT_LOG_LIMIT_MB;
+  const unlimited = raw.unlimited === true || limitMb === 0;
+  const normalizedLimitMb = unlimited ? 0 : limitMb;
+  const usedBytes = typeof raw.usedBytes === "number" && Number.isFinite(raw.usedBytes) && raw.usedBytes > 0
+    ? Math.round(raw.usedBytes)
+    : 0;
+  const limitBytes = typeof raw.limitBytes === "number" && Number.isFinite(raw.limitBytes) && raw.limitBytes >= 0
+    ? Math.round(raw.limitBytes)
+    : normalizedLimitMb * 1024 * 1024;
+  return {
+    enabled: Boolean(raw.enabled),
+    path: raw.path ?? null,
+    error: raw.error ?? null,
+    limitMb: normalizedLimitMb,
+    unlimited,
+    usedBytes,
+    limitBytes,
+  };
+}
+
+let state: Snapshot = {
+  enabled: false,
+  path: null,
+  error: null,
+  limitMb: DEFAULT_LOG_LIMIT_MB,
+  unlimited: false,
+  usedBytes: 0,
+  limitBytes: DEFAULT_LOG_LIMIT_MB * 1024 * 1024,
+  ready: false,
+  pending: false,
+};
 const listeners = new Set<() => void>();
 const session = globalThis.crypto?.randomUUID?.() ?? `web-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const MAX_PENDING_ENTRIES = 512;
+const MAX_WRITE_ENTRIES = 128;
+const MAX_ENTRY_BYTES = 8192;
+const FLUSH_INTERVAL_MS = 250;
+const sharedTextEncoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+type QueuedEntry = { order: number; entry: Entry };
+type PendingWrite = { firstOrder: number; done: Promise<boolean> };
 let init: Promise<void> | undefined;
-let queue: Entry[] = [];
+const queue: QueuedEntry[] = [];
+let lastOrder = 0;
+let dropped: { firstOrder: number; count: number; unconfirmedCount: number } | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
-let writing: Promise<void> = Promise.resolve();
+let writing: PendingWrite | undefined;
 let nextPlayer = 0;
 function publish(next: Partial<Snapshot>) {
   state = { ...state, ...next };
   listeners.forEach(fn => fn());
 }
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+export const subscribePlaybackLog = subscribe;
 export const usePlaybackLog = () => useSyncExternalStore(subscribe, () => state);
 export const playbackLogEnabled = () => state.enabled && !state.pending && !state.error;
 
+function noteDrop(order: number, count = 1, unconfirmedCount = 0) {
+  if (!dropped) dropped = { firstOrder: order, count, unconfirmedCount };
+  else {
+    dropped.firstOrder = Math.min(dropped.firstOrder, order);
+    dropped.count = Math.min(Number.MAX_SAFE_INTEGER, dropped.count + count);
+    dropped.unconfirmedCount = Math.min(Number.MAX_SAFE_INTEGER, dropped.unconfirmedCount + unconfirmedCount);
+  }
+}
+
+function scheduleFlush() {
+  if (timer !== undefined || writing || (!queue.length && !dropped) || !playbackLogEnabled()) return;
+  timer = setTimeout(() => { void flushPlaybackLog(); }, FLUSH_INTERVAL_MS);
+}
+
+function traceData(event: string, data: Data): Data {
+  const safe = { ...data };
+  delete safe.err;
+  delete safe.msg;
+  delete safe.id;
+  delete safe.video_id;
+  delete safe.post_id;
+  if (event === "navigation.change" && Array.isArray(safe.stack)) {
+    // Page keys may encode search terms or source IDs. Only log recent page kinds.
+    safe.stack = safe.stack.slice(-16).map((item: Data) => ({ page: item?.page }));
+  }
+  return safe;
+}
+
 export function tracePlayback(event: string, data: Data = {}) {
   if (!playbackLogEnabled()) return;
-  // Bounded batches; sustained dragging must not create unlimited IPC or disk work.
-  if (queue.length >= 512) {
-    queue.splice(0, queue.length - 510);
-    queue.unshift({ event: "queue.dropped", data: { session } });
+  const order = ++lastOrder;
+  try {
+    const json = JSON.stringify({ ...traceData(event, data), session, at: new Date().toISOString(), mono_ms: Math.round(performance.now()) });
+    if (!/^[a-zA-Z0-9._-]{1,80}$/.test(event) || json.length > MAX_ENTRY_BYTES
+      || (sharedTextEncoder && sharedTextEncoder.encode(json).length > MAX_ENTRY_BYTES)) {
+      noteDrop(order);
+    } else {
+      if (queue.length === MAX_PENDING_ENTRIES) noteDrop(queue.shift()!.order);
+      queue.push({ order, entry: { event, data: JSON.parse(json) as Data } });
+    }
+  } catch {
+    noteDrop(order);
   }
-  queue.push({ event, data: { ...data, session, at: new Date().toISOString(), mono_ms: Math.round(performance.now()) } });
-  if (!timer) timer = setTimeout(() => { void flushPlaybackLog(); }, 250);
+  scheduleFlush();
+}
+
+function writeNextBatch(cutoff: number): PendingWrite | undefined {
+  const report = dropped && dropped.firstOrder <= cutoff ? dropped : undefined;
+  const firstOrder = Math.min(report?.firstOrder ?? Infinity, queue[0]?.order ?? Infinity);
+  if (firstOrder > cutoff) return;
+
+  const batch: Entry[] = [];
+  if (report) {
+    dropped = undefined;
+    batch.push({
+      event: "queue.dropped",
+      data: { session, count: report.count, unconfirmed_count: report.unconfirmedCount },
+    });
+  }
+  const slots = MAX_WRITE_ENTRIES - batch.length;
+  let count = 0;
+  while (count < slots && count < queue.length && queue[count].order <= cutoff) count++;
+  for (const { entry } of queue.splice(0, count)) batch.push(entry);
+
+  const done = Promise.resolve().then(() => playbackLogApi.write(batch)).then(
+    () => true,
+    () => {
+      // The native write may have partially succeeded. Report the unconfirmed
+      // count instead of replaying records and possibly duplicating them.
+      noteDrop(firstOrder, report?.count ?? 0, count + (report?.unconfirmedCount ?? 0));
+      publish({ error: tr("diag.failedToWriteDiagnosticLogCheck") });
+      return false;
+    },
+  ).finally(() => { writing = undefined; });
+  return writing = { firstOrder, done };
 }
 
 export async function flushPlaybackLog() {
   clearTimeout(timer); timer = undefined;
-  const entries = queue; queue = [];
-  writing = writing.catch(() => {}).then(async () => {
-    for (let i = 0; i < entries.length; i += 128) await playbackLogApi.write(entries.slice(i, i + 128));
-  });
-  try { await writing; }
-  catch { publish({ error: "诊断日志写入失败，请检查可用空间后重新开启" }); }
+  // An explicit flush waits for existing records, not a producer that keeps logging after it.
+  const cutoff = lastOrder;
+  while (true) {
+    const batch = writing ?? writeNextBatch(cutoff);
+    if (!batch || batch.firstOrder > cutoff || !(await batch.done)) break;
+  }
+  scheduleFlush();
 }
 
 export function initPlaybackLog() {
   return init ??= playbackLogApi.status().then(saved => {
-    publish({ ...saved, ready: true });
+    publish({ ...normalizeStatus(saved), ready: true });
     tracePlayback("app.start", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: registeredHlsVersion, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
-  }).catch(() => { init = undefined; publish({ error: "无法读取诊断日志设置" }); });
+  }).catch(() => { init = undefined; publish({ error: tr("diag.unableToReadDiagnosticLogSettings") }); });
+}
+
+export async function refreshPlaybackLogStatus() {
+  if (state.pending) return;
+  try {
+    const saved = await playbackLogApi.status();
+    if (!state.pending) {
+      publish({ ...normalizeStatus(saved), ready: true });
+      scheduleFlush();
+    }
+  } catch { /* keep last known snapshot on background status refresh */ }
 }
 
 export async function setPlaybackLog(on: boolean) {
-  if (!state.ready || state.pending) throw new Error(N_("日志设置尚未就绪"));
+  if (!state.ready || state.pending) throw new Error(N_("diag.logSettingsAreNotReadyYet"));
   publish({ pending: true });
   try {
     await flushPlaybackLog();
     const saved = await playbackLogApi.set(on);
-    publish({ ...saved, pending: false });
+    publish({ ...normalizeStatus(saved), pending: false });
     tracePlayback("app.snapshot", { version: __APP_VERSION__, platform: navigator.platform, user_agent: navigator.userAgent, hls_version: registeredHlsVersion, media_source: !!window.MediaSource, managed_media_source: "ManagedMediaSource" in window });
   } finally { if (state.pending) publish({ pending: false }); }
 }
 
-export async function copyPlaybackLog() {
-  await flushPlaybackLog();
-  const text = await playbackLogApi.read();
-  if (!text) throw new Error(N_("尚无诊断日志，请开启后复现问题"));
-  await copyText(text);
+export async function setPlaybackLogLimit(limitMb: number) {
+  if (!state.ready || state.pending) throw new Error(N_("diag.logSettingsAreNotReadyYet"));
+  publish({ pending: true });
+  try {
+    await flushPlaybackLog();
+    const saved = await playbackLogApi.setLimit(limitMb);
+    const normalized = normalizeStatus(saved);
+    publish({ ...normalized, pending: false });
+    return normalized;
+  } finally { if (state.pending) publish({ pending: false }); }
+}
+
+export async function clearPlaybackLog(): Promise<ClearPlaybackLogResult> {
+  if (!state.ready || state.pending) throw new Error(N_("diag.logSettingsAreNotReadyYet"));
+  publish({ pending: true });
+  try {
+    // Discard buffered unsent entries and wait for any in-flight write so cleared files stay empty.
+    clearTimeout(timer); timer = undefined;
+    queue.length = 0;
+    dropped = undefined;
+    await writing?.done;
+    dropped = undefined;
+    const res = await playbackLogApi.clear();
+    const status = normalizeStatus(res.status);
+    publish({ ...status, pending: false });
+    return {
+      freedBytes: typeof res.freedBytes === "number" && Number.isFinite(res.freedBytes) ? Math.max(0, Math.round(res.freedBytes)) : 0,
+      remainingBytes: typeof res.remainingBytes === "number" && Number.isFinite(res.remainingBytes) ? Math.max(0, Math.round(res.remainingBytes)) : status.usedBytes,
+      status,
+    };
+  } finally { if (state.pending) publish({ pending: false }); }
 }
 
 export function formatLogSize(bytes: number): string {
@@ -165,12 +338,12 @@ async function tryWebShareFile(filename: string, content: string, title: string)
   }
 }
 
-export async function sharePlaybackLog(opts: { title: string; isMobile: boolean; platform: string }): Promise<ShareLogResult> {
+export async function exportPlaybackLog(opts: { title: string; isMobile: boolean; platform: string }): Promise<ExportLogResult> {
   await flushPlaybackLog();
   const isHarmony = opts.platform === "harmony";
   const isIos = opts.platform === "ios";
   const res = await playbackLogApi.exportFull(!opts.isMobile || isHarmony || isIos, opts.title);
-  if (!res.content) throw new Error(N_("尚无诊断日志，请开启后复现问题"));
+  if (!res.content) throw new Error(N_("diag.noDiagnosticLogYetTurnIt"));
   const base = { filename: res.filename, path: res.path, bytes: res.bytes, lineCount: res.lineCount };
 
   if (!opts.isMobile && !isHarmony) {
@@ -229,7 +402,7 @@ export async function sharePlaybackLog(opts: { title: string; isMobile: boolean;
   if (androidShareErr) throw new Error(androidShareErr);
   // 移动端导出文件位于应用私有缓存目录，WebView 中 <a download> 不会真正保存文件；
   // 原生分享与 Web Share 均未成功时直接报错，不再误报“已保存”并暴露沙盒路径。
-  if (res.path) throw new Error(res.nativeError || "");
+  if (res.path) throw new Error(res.nativeError ? trDynamic(res.nativeError) : "");
   if (triggerBlobDownload(res.filename, res.content)) return { ...base, method: "download" };
   throw new Error("");
 }
@@ -239,14 +412,27 @@ function isLocalMediaWrapper(url: URL) {
     || (url.hostname === "127.0.0.1" && (/^\/([0-9a-f]{64}\/)?(img|hls|seg)$/.test(url.pathname)));
 }
 
+const MEDIA_RESOURCE_CACHE_MAX = 128;
+const mediaResourceCache = new Map<string, string>();
+
 export function mediaResource(raw: string) {
+  const cached = mediaResourceCache.get(raw);
+  if (cached !== undefined) return cached;
+  let target = raw;
   try {
     const url = new URL(raw);
-    if (isLocalMediaWrapper(url)) raw = url.searchParams.get("u") || raw;
+    if (isLocalMediaWrapper(url)) target = url.searchParams.get("u") || raw;
   } catch { /* still fingerprint invalid targets without logging their contents */ }
   let hash = 2166136261;
-  for (const b of new TextEncoder().encode(raw)) hash = Math.imul(hash ^ b, 16777619) >>> 0;
-  return `r${hash.toString(16).padStart(8, "0")}`;
+  const bytes = sharedTextEncoder ? sharedTextEncoder.encode(target) : Array.from(target, ch => ch.charCodeAt(0) & 0xff);
+  for (let i = 0; i < bytes.length; i += 1) hash = Math.imul(hash ^ bytes[i], 16777619) >>> 0;
+  const id = `r${hash.toString(16).padStart(8, "0")}`;
+  if (mediaResourceCache.size >= MEDIA_RESOURCE_CACHE_MAX) {
+    const oldest = mediaResourceCache.keys().next().value;
+    if (oldest !== undefined) mediaResourceCache.delete(oldest);
+  }
+  mediaResourceCache.set(raw, id);
+  return id;
 }
 
 /**
@@ -272,20 +458,34 @@ function ranges(value: TimeRanges) {
 const round = (n: number) => Number.isFinite(n) ? Math.round(n * 1000) / 1000 : null;
 const engines = new WeakMap<Hls, string>();
 export function mediaSnapshot(v: HTMLVideoElement, hls?: Hls | null) {
+  // WebKitGTK 2.52 GStreamer caches duration=0 when video.seekable is queried before HAVE_METADATA.
+  const seekable = v.readyState >= 1 ? ranges(v.seekable) : [];
   return { time: round(v.currentTime), duration: round(v.duration), paused: v.paused, seeking: v.seeking, ready: v.readyState, network: v.networkState,
-    buffered: ranges(v.buffered), seekable: ranges(v.seekable), muted: v.muted, volume: v.volume, rate: v.playbackRate,
+    buffered: ranges(v.buffered), seekable, muted: v.muted, volume: v.volume, rate: v.playbackRate,
     buffering_enabled: hls?.bufferingEnabled, loading_enabled: hls?.loadingEnabled, media_error: v.error?.code ?? null,
     engine: hls ? engines.get(hls) : "native", prefer_managed: hls?.config.preferManagedMediaSource,
     visible: getComputedStyle(v).visibility !== "hidden" && v.getClientRects().length > 0 };
 }
 
-export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null>, hlsRef: RefObject<Hls | null>, context: Data) {
+export function usePlayerDiagnostics(
+  videoRef: RefObject<HTMLVideoElement | null>,
+  hlsRef: RefObject<Hls | null>,
+  context: Data & { active: boolean; sourceUrl?: string },
+  sampleVideoFrames: boolean,
+) {
   const id = useRef<string>("");
   if (!id.current) id.current = `player-${++nextPlayer}`;
   const current = useRef(context); current.current = context;
+  const resolveContext = (): Data => {
+    const { sourceUrl, ...rest } = current.current;
+    if (rest.resource === undefined && typeof sourceUrl === "string") {
+      rest.resource = mediaResource(sourceUrl);
+    }
+    return rest;
+  };
   const snapshot = () => {
     const v = videoRef.current;
-    return { player: id.current, ...current.current, ...(v ? mediaSnapshot(v, hlsRef.current) : {}) };
+    return { player: id.current, ...resolveContext(), ...(v ? mediaSnapshot(v, hlsRef.current) : {}) };
   };
   const trace = (event: string, data: Data = {}) => {
     if (!playbackLogEnabled()) return;
@@ -293,6 +493,7 @@ export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null
   };
   const pending = useRef<{ id: number; target: number; start: number; seeks: number; seeked: boolean } | null>(null);
   const seekSeq = useRef(0);
+  const syncHeartbeatRef = useRef<(() => void) | null>(null);
   const requestSeek = (target: number, source: string) => {
     if (!playbackLogEnabled()) return;
     const previous = pending.current;
@@ -303,17 +504,25 @@ export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null
       trace("seek.noop", { seek: seekSeq.current });
       pending.current = null;
     }
+    syncHeartbeatRef.current?.();
   };
 
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
     let frame: number | undefined;
+    let sampledFrame: number | undefined;
+    let lastVideoFrame: { at: number; mediaTime: number; presentedFrames: number } | null = null;
+    const resetVideoFrames = () => {
+      if (sampledFrame != null) v.cancelVideoFrameCallback?.(sampledFrame);
+      sampledFrame = undefined;
+      lastVideoFrame = null;
+    };
     let lastHeartbeat = 0;
     let timeoutReported = 0;
     const emit = (event: string, data: Data = {}) => {
       if (playbackLogEnabled()) {
-        try { tracePlayback(event, { player: id.current, ...current.current, ...mediaSnapshot(v, hlsRef.current), ...data }); } catch { /* detached or changing ranges */ }
+        try { tracePlayback(event, { player: id.current, ...resolveContext(), ...mediaSnapshot(v, hlsRef.current), ...data }); } catch { /* detached or changing ranges */ }
       }
     };
     const finish = (method: string, frameTime?: number) => {
@@ -321,8 +530,13 @@ export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null
       if (!p || !p.seeked) return;
       emit(method === "paused_ready" ? "seek.ready" : "seek.resumed", { seek: p.id, target: round(p.target), elapsed_ms: Math.round(performance.now() - p.start), method, frame_time: frameTime == null ? null : round(frameTime) });
       pending.current = null;
+      syncHeartbeat();
     };
     const onEvent = (e: Event) => {
+      if (e.type === "loadstart" || e.type === "emptied") resetVideoFrames();
+      if (e.type === "play" || e.type === "playing" || e.type === "pause" || e.type === "ended" || e.type === "emptied" || e.type === "seeking" || e.type === "seeked") {
+        syncHeartbeat();
+      }
       if (!playbackLogEnabled()) return;
       const p = pending.current;
       if (e.type === "seeking" && p) p.seeks++;
@@ -342,26 +556,92 @@ export function usePlayerDiagnostics(videoRef: RefObject<HTMLVideoElement | null
     };
     const events = ["loadstart", "loadedmetadata", "loadeddata", "play", "pause", "playing", "waiting", "stalled", "seeking", "seeked", "ended", "error", "emptied", "abort", "ratechange", "volumechange", "canplay"];
     events.forEach(event => v.addEventListener(event, onEvent));
-    const stateChange = () => { if (playbackLogEnabled()) emit("player.snapshot"); else pending.current = null; };
-    const unsubscribe = subscribe(stateChange);
-    const heartbeat = setInterval(() => {
-      if (!playbackLogEnabled()) return;
-      const p = pending.current;
-      if (p && performance.now() - p.start > 8000 && timeoutReported !== p.id) {
-        timeoutReported = p.id;
-        emit("seek.timeout", { seek: p.id, target: round(p.target), elapsed_ms: Math.round(performance.now() - p.start) });
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    const stopHeartbeat = () => {
+      if (heartbeat !== null) {
+        clearInterval(heartbeat);
+        heartbeat = null;
       }
-      if (performance.now() - lastHeartbeat >= 5000) { lastHeartbeat = performance.now(); emit("player.heartbeat"); }
-    }, 1000);
+      resetVideoFrames();
+    };
+    const canHeartbeat = () =>
+      playbackLogEnabled() && current.current.active && !document.hidden && !v.paused && !v.ended;
+    const shouldRunHeartbeatTimer = () =>
+      playbackLogEnabled() && current.current.active && !document.hidden && ((!v.paused && !v.ended) || pending.current !== null);
+    const startHeartbeat = () => {
+      if (heartbeat !== null || !shouldRunHeartbeatTimer()) return;
+      heartbeat = setInterval(() => {
+        if (!shouldRunHeartbeatTimer()) {
+          stopHeartbeat();
+          return;
+        }
+        const playingVisible = canHeartbeat();
+        const sample = sampleVideoFrames && playingVisible;
+        if (!sample) resetVideoFrames();
+        if (sample && sampledFrame == null) {
+          // Keep only one pending sample even if video frames stop arriving.
+          sampledFrame = v.requestVideoFrameCallback?.((at, metadata) => {
+            sampledFrame = undefined;
+            lastVideoFrame = { at, mediaTime: metadata.mediaTime, presentedFrames: metadata.presentedFrames };
+          });
+        }
+        const p = pending.current;
+        if (p && performance.now() - p.start > 8000 && timeoutReported !== p.id) {
+          timeoutReported = p.id;
+          emit("seek.timeout", { seek: p.id, target: round(p.target), elapsed_ms: Math.round(performance.now() - p.start) });
+        }
+        if (!playingVisible) return;
+        const now = performance.now();
+        if (now - lastHeartbeat < 5000) return;
+        lastHeartbeat = now;
+        const quality = sample ? v.getVideoPlaybackQuality?.() : undefined;
+        const decoded = sample ? (v as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount : undefined;
+        emit("player.heartbeat", sample ? {
+          frame_callback_supported: typeof v.requestVideoFrameCallback === "function",
+          frame_media_time: lastVideoFrame ? round(lastVideoFrame.mediaTime) : null,
+          frame_presented_count: lastVideoFrame?.presentedFrames ?? null,
+          frame_age_ms: lastVideoFrame ? Math.round(now - lastVideoFrame.at) : null,
+          total_video_frames: quality?.totalVideoFrames ?? null,
+          dropped_video_frames: quality?.droppedVideoFrames ?? null,
+          webkit_decoded_frames: decoded ?? null,
+        } : undefined);
+      }, 1000);
+    };
+    const syncHeartbeat = () => {
+      if (shouldRunHeartbeatTimer()) startHeartbeat();
+      else stopHeartbeat();
+    };
+    syncHeartbeatRef.current = syncHeartbeat;
+    const onVisibilityChange = () => {
+      syncHeartbeat();
+      if (document.hidden && (queue.length > 0 || dropped)) void flushPlaybackLog();
+    };
+    const stateChange = () => {
+      if (playbackLogEnabled()) {
+        emit("player.snapshot");
+        syncHeartbeat();
+      } else {
+        pending.current = null;
+        stopHeartbeat();
+      }
+    };
+    const unsubscribe = subscribe(stateChange);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    syncHeartbeat();
     emit("player.mount");
     return () => {
+      syncHeartbeatRef.current = null;
       emit("player.unmount");
       events.forEach(event => v.removeEventListener(event, onEvent));
-      clearInterval(heartbeat); unsubscribe();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      stopHeartbeat(); unsubscribe();
       if (frame != null) v.cancelVideoFrameCallback?.(frame);
     };
-  }, []);
-  useEffect(() => { trace("player.context"); }, [context.active, context.view, context.video_id, context.episode, context.resource]);
+  }, [sampleVideoFrames]);
+  useEffect(() => {
+    syncHeartbeatRef.current?.();
+    trace("player.context");
+  }, [context.active, context.view, context.video_id, context.episode, context.resource, context.sourceUrl]);
   return { trace, requestSeek };
 }
 

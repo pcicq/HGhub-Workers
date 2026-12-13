@@ -19,3 +19,17 @@ export function addPluginListener(
 }
 
 export const isTauri = (): boolean => false;
+
+/** 上游更新弹窗 new Channel<T>(callback) 传进步监听；H5 无原生流，存回调但不触发。 */
+export class Channel<T = unknown> {
+  onmessage: ((message: T) => void) | null;
+  constructor(onmessage?: (message: T) => void) {
+    this.onmessage = onmessage ?? null;
+  }
+  append(message: T): void {
+    this.onmessage?.(message);
+  }
+  close(): void {
+    this.onmessage = null;
+  }
+}

@@ -4,6 +4,7 @@ export type VideoCard = {
   id: number;
   title: string;
   cover: string;
+  cover_fallbacks?: string[];
   description?: string;
   tags: string[];
   score: number;
@@ -33,6 +34,7 @@ export type Detail = {
   title: string;
   description: string;
   cover: string;
+  cover_fallbacks?: string[];
   tags: string[];
   tag_links?: { name: string; url: string }[];
   score: number;
@@ -55,6 +57,31 @@ export type Detail = {
   tracking_episodes?: Record<string, { video_id?: string | number }>;
 };
 
+export type PlayHeaders = {
+  Referer?: string;
+  "User-Agent"?: string;
+  Origin?: string;
+};
+
+export type PlayQuality = {
+  id: string;
+  label: string;
+  url: string;
+  isAuto?: boolean;
+  default?: boolean;
+  width?: number;
+  height?: number;
+  bandwidth?: number;
+  badge?: string;
+};
+
+export type SourcePlaybackCapabilities = {
+  hls: boolean;
+  mp4: boolean;
+  subtitles: boolean;
+  qualities?: boolean;
+};
+
 export type PlayInfo = {
   id: number | string;
   /** Current endpoints use ep, older endpoints use ep_num. Both may be strings. */
@@ -65,6 +92,8 @@ export type PlayInfo = {
   video_url: string;
   video_url_hevc?: string;
   streams?: { main?: string; hevc?: string; preview?: string };
+  qualities?: PlayQuality[];
+  headers?: PlayHeaders;
 };
 
 export type RankItem = {
@@ -72,6 +101,7 @@ export type RankItem = {
   video_id: number;
   title: string;
   cover: string;
+  cover_fallbacks?: string[];
   tags: string[];
   score: number;
   cate_name: string;
@@ -114,6 +144,7 @@ export type Post = {
   desc?: string;
   content?: string;
   cover: string;
+  cover_fallbacks?: string[];
   tags: string[];
   hot: number;
   video_url?: string;
@@ -133,6 +164,7 @@ export type TopicCard = {
   title: string;
   slug: string;
   cover: string;
+  cover_fallbacks?: string[];
   intro?: string;
   video_count?: number;
 };
@@ -166,6 +198,9 @@ export type TagGroup = {
 
 /** 首页展示的热门标签列表；按视频源返回顺序展示。 */
 export type HotTagItem = { name: string; slug: string };
+
+/** 运行时视频分类（`categories()` 的 items 元素）；`id` 会作为 `category` 的 `cate` 传入。 */
+export type SourceCategory = { id: string; name: string };
 
 /** 搜索页热门影片榜；plays 保留视频源返回的展示文本。 */
 export type HotSearchVideo = { video_id: number; title: string; plays: string };
@@ -208,7 +243,7 @@ export type AccountInteractions = {
   favorite_post_ids?: number[];
 };
 export type AccountSnapshot = { user: User; interactions?: AccountInteractions; origin: string };
-export type AccountIdentity = { expectedUserId: number; expectedOrigin: string };
+export type AccountIdentity = { expectedUserId: number; expectedOrigin: string; expectedSourceId?: string };
 export type AccountHistoryItem = {
   id: number; video_id: number; target_type: "video"; last_ep: number; updated_at: string;
 };

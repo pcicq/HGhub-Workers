@@ -20,8 +20,8 @@ export function CurrentVideoTags({ tags, onOpen, onBlock }: {
   };
   useEffect(() => () => clearTimer(), []);
   if (!unique.length) return null;
-  return <div className="current-video-tags" role="group" aria-label={tr("当前视频标签")}>
-    {unique.map(tag => <Button key={normalizeTag(tag)} className="current-video-tag" aria-label={tr("查看标签 {0}，长按可屏蔽", tag)}
+  return <div className="current-video-tags" role="group" aria-label={tr("feed.currentVideoTags")}>
+    {unique.map(tag => <Button key={normalizeTag(tag)} className="current-video-tag" aria-label={tr("feed.viewTagHoldToBlock", tag)}
       onPointerDown={event => {
         if (event.button !== 0) return;
         clearTimer();

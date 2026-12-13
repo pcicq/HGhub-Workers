@@ -8,7 +8,7 @@ export async function copyText(text: string): Promise<void> {
     return;
   }
   if (!navigator.clipboard?.writeText) {
-    throw new Error(tr("当前环境不支持复制，请在应用中重试"));
+    throw new Error(tr("shared.clipboardUnsupportedInThisEnvironment"));
   }
   await navigator.clipboard.writeText(text);
 }
@@ -25,7 +25,7 @@ export async function pasteText(): Promise<string> {
     }
   }
   if (!navigator.clipboard?.readText) {
-    throw new Error(tr("当前环境不支持读取剪贴板，请手动粘贴"));
+    throw new Error(tr("shared.clipboardReadingIsUnavailableHere"));
   }
   return await navigator.clipboard.readText();
 }

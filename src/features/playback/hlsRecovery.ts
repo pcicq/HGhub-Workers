@@ -1,4 +1,10 @@
-import Hls, { type ErrorData } from "hls.js";
+import type Hls from "hls.js";
+import type { ErrorData } from "hls.js";
+
+const HLS_ERROR_NETWORK = "networkError";
+const HLS_ERROR_MEDIA = "mediaError";
+const HLS_DETAIL_MANIFEST_LOAD_ERROR = "manifestLoadError";
+const HLS_DETAIL_MANIFEST_LOAD_TIMEOUT = "manifestLoadTimeOut";
 
 /** A bounded recovery queue shared by the feed and inline post player. */
 export function createHlsRecovery({ hls, video, url, isCurrent, isActive, resumePlayback, onFatal }: {
@@ -35,9 +41,9 @@ export function createHlsRecovery({ hls, video, url, isCurrent, isActive, resume
       pending = undefined;
       attempts += 1;
       try {
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          if (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR
-            || data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT) {
+        if (data.type === HLS_ERROR_NETWORK) {
+          if (data.details === HLS_DETAIL_MANIFEST_LOAD_ERROR
+            || data.details === HLS_DETAIL_MANIFEST_LOAD_TIMEOUT) {
             // startLoad cannot refetch a manifest that never produced levels.
             hls.loadSource(url);
           } else {
@@ -63,14 +69,14 @@ export function createHlsRecovery({ hls, video, url, isCurrent, isActive, resume
       // hls.js already applies its own backoff to recoverable errors.
       if (!data.fatal || disposed || !isCurrent()) return;
       cancelTimer();
-      if (data.type !== Hls.ErrorTypes.NETWORK_ERROR && data.type !== Hls.ErrorTypes.MEDIA_ERROR) {
+      if (data.type !== HLS_ERROR_NETWORK && data.type !== HLS_ERROR_MEDIA) {
         pending = undefined;
         onFatal(data);
         return;
       }
       const code = data.response?.code;
-      const manifestTimedOut = data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR && code === 504;
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && (code === 403 || code === 451 || manifestTimedOut)) {
+      const manifestTimedOut = data.details === HLS_DETAIL_MANIFEST_LOAD_ERROR && code === 504;
+      if (data.type === HLS_ERROR_NETWORK && (code === 403 || code === 451 || manifestTimedOut)) {
         pending = undefined;
         onFatal(data);
         return;

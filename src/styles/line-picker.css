@@ -1,3 +1,5 @@
+@layer theme, base, components, utilities;
+@layer components {
 .line-picker-probe-action.ios-button-secondary {
   max-width: 100%;
   min-height: 44px;
@@ -6,4 +8,10 @@
   font-weight: 500;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+@media (pointer: fine) {
+  .line-picker-probe-action.ios-button-secondary {
+    min-height: 36px;
+  }
+}
 }

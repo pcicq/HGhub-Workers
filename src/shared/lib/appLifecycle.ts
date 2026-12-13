@@ -3,7 +3,11 @@ import { isAndroid } from "../api/api";
 
 declare global {
   interface Window {
-    __HG_ANDROID__?: { moveToBackground?: () => boolean };
+    __HG_ANDROID__?: {
+      moveToBackground?: () => boolean;
+      installCachedUpdate?: () => string;
+      lastUpdateInstallDiag?: () => string;
+    };
   }
 }
 
@@ -17,10 +21,11 @@ declare global {
  */
 export function exitApp(): Promise<void> {
   if (isAndroid && typeof window !== "undefined") {
-    const moveToBackground = window.__HG_ANDROID__?.moveToBackground;
-    if (typeof moveToBackground === "function") {
+    const bridge = window.__HG_ANDROID__;
+    if (typeof bridge?.moveToBackground === "function") {
       try {
-        if (moveToBackground() !== false) return Promise.resolve();
+        // Android WebView @JavascriptInterface methods require the bridge object as `this`.
+        if (bridge.moveToBackground() !== false) return Promise.resolve();
       } catch { /* fall through to Tauri exit */ }
     }
   }

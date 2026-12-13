@@ -8,6 +8,7 @@ import { tr } from "../../shared/i18n";
 export type FeedMeta = {
   title: string;
   cover: string;
+  cover_fallbacks?: string[];
   desc: string;
   author: string;
   authorId: number;
@@ -79,9 +80,9 @@ export function useFeedActions({
       await setLiked(kind, curId, curEp, on);
       if (!actionIsCurrent()) return;
       if (on) setHeartBurst((n) => n + 1);
-      toast(on ? tr("已加入喜欢") : tr("已取消喜欢"), on ? "heart" : "info", ACTION_TOAST_SLOT);
+      toast(on ? tr("feed.addedToLikes") : tr("feed.removedFromLikes"), on ? "heart" : "info", ACTION_TOAST_SLOT);
     } catch (error) {
-      if (actionIsCurrent()) toast(error instanceof Error ? error.message : tr("点赞失败，请重试"), "info", ACTION_TOAST_SLOT);
+      if (actionIsCurrent()) toast(error instanceof Error ? error.message : tr("feed.likeFailedPleaseRetry"), "info", ACTION_TOAST_SLOT);
     } finally { pendingActions.current.delete(pendingKey); }
   };
 
@@ -93,9 +94,9 @@ export function useFeedActions({
     const knownEpisodes = kind === "video" ? (detail ? detailEpisodeCount(detail) : meta.episodes.length) : undefined;
     try {
       await setCollected(kind, curId, on, knownEpisodes);
-      if (actionIsCurrent()) toast(on ? tr("已收藏") : tr("已取消收藏"), on ? "star" : "info", ACTION_TOAST_SLOT);
+      if (actionIsCurrent()) toast(on ? tr("feed.savedToFavorites") : tr("common.removedFromFavorites"), on ? "star" : "info", ACTION_TOAST_SLOT);
     } catch (error) {
-      if (actionIsCurrent()) toast(error instanceof Error ? error.message : tr("收藏失败，请重试"), "info", ACTION_TOAST_SLOT);
+      if (actionIsCurrent()) toast(error instanceof Error ? error.message : tr("feed.failedToUpdateFavoritePleaseRetry"), "info", ACTION_TOAST_SLOT);
     } finally { pendingActions.current.delete(pendingKey); }
   };
 
@@ -105,27 +106,20 @@ export function useFeedActions({
     if (!uid || followPending || pendingActions.current.has(pendingKey)) return;
     if (!user) {
       const on = toggleFollowLocal(uid);
-      if (actionIsCurrent()) toast(on ? tr("已关注 {0}", meta.author) : tr("已取消关注"), on ? "ok" : "info", ACTION_TOAST_SLOT);
+      if (actionIsCurrent()) toast(on ? tr("common.followed", meta.author) : tr("account.unfollowed"), on ? "ok" : "info", ACTION_TOAST_SLOT);
       return;
     }
     pendingActions.current.add(pendingKey);
     const on = !follows.includes(uid);
     try {
       await setFollowing(uid, on);
-      if (actionIsCurrent()) toast(on ? tr("已关注 {0}", meta.author) : tr("已取消关注"), on ? "ok" : "info", ACTION_TOAST_SLOT);
+      if (actionIsCurrent()) toast(on ? tr("common.followed", meta.author) : tr("account.unfollowed"), on ? "ok" : "info", ACTION_TOAST_SLOT);
     } catch (error) {
-      if (actionIsCurrent()) toast(error instanceof Error ? error.message : tr("关注失败，请重试"), "info", ACTION_TOAST_SLOT);
+      if (actionIsCurrent()) toast(error instanceof Error ? error.message : tr("authors.followFailedPleaseRetry"), "info", ACTION_TOAST_SLOT);
     } finally { pendingActions.current.delete(pendingKey); }
   };
 
-  const togglePip = async () => {
-    try {
-      const v = videoRef.current?.el();
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (v && document.pictureInPictureEnabled) await v.requestPictureInPicture();
-      else toast(tr("当前环境不支持画中画"), "info");
-    } catch { toast(tr("画中画开启失败"), "info"); }
-  };
+
 
   const likeCount = useMemo(() => {
     const base = meta.like;
@@ -151,6 +145,5 @@ export function useFeedActions({
     onLike,
     onFav,
     onFollow,
-    togglePip,
   };
 }

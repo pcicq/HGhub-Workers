@@ -9,30 +9,38 @@ const CLICK_SUPPRESS_MS = 360;
 
 type PanelTab = "detail" | "episodes";
 
-/** Finds a horizontally scrollable ancestor so carousels keep their own swipe. */
-function findHorizontalScroller(target: Element, boundary: HTMLElement): HTMLElement | null {
+/** Single-walk ancestor inspection using fast class hints before falling back to getComputedStyle. */
+function inspectSwipeScrollers(target: Element, boundary: HTMLElement): { horizontal: HTMLElement | null; vertical: HTMLElement | null } {
   let node: Element | null = target;
+  let vertical: HTMLElement | null = null;
   while (node && node !== boundary.parentElement) {
     if (node instanceof HTMLElement) {
-      const overflow = getComputedStyle(node).overflowX;
-      if ((overflow === "auto" || overflow === "scroll") && node.scrollWidth > node.clientWidth + 1) return node;
+      const cls = node.classList;
+      const hasXClass = cls.contains("scroll-x") || cls.contains("ios-shelf-rail") || cls.contains("current-video-tags");
+      const hasYClass = cls.contains("scroll-y");
+      if (hasXClass) {
+        if (node.scrollWidth > node.clientWidth + 1) return { horizontal: node, vertical };
+      }
+      if (!vertical && hasYClass) {
+        if (node.scrollHeight > node.clientHeight + 1) vertical = node;
+      }
+      if (!hasXClass && !hasYClass && node.childElementCount > 0) {
+        const canX = node.scrollWidth > node.clientWidth + 1;
+        const canY = !vertical && node.scrollHeight > node.clientHeight + 1;
+        if (canX || canY) {
+          const cs = getComputedStyle(node);
+          if (canX && (cs.overflowX === "auto" || cs.overflowX === "scroll")) {
+            return { horizontal: node, vertical };
+          }
+          if (canY && (cs.overflowY === "auto" || cs.overflowY === "scroll")) {
+            vertical = node;
+          }
+        }
+      }
     }
     node = node.parentElement;
   }
-  return null;
-}
-
-/** Finds the nearest vertical scroller that owns the gesture. */
-function findVerticalScroller(target: Element, boundary: HTMLElement): HTMLElement | null {
-  let node: Element | null = target;
-  while (node && node !== boundary.parentElement) {
-    if (node instanceof HTMLElement) {
-      const overflow = getComputedStyle(node).overflowY;
-      if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight + 1) return node;
-    }
-    node = node.parentElement;
-  }
-  return null;
+  return { horizontal: null, vertical };
 }
 
 /** Maps viewport deltas into panel-local coordinates when mounted inside a 90deg clockwise `.fs-landscape` stage. */
@@ -55,6 +63,8 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
   children: ReactNode;
 }) {
   const areaRef = useRef<HTMLDivElement>(null);
+  const propsRef = useRef({ panel, onChange, rotated, allowPullDownClose });
+  propsRef.current = { panel, onChange, rotated, allowPullDownClose };
   const pointerStart = useRef<{ x: number; y: number; pointerId: number; atTop: boolean; isRotated: boolean } | null>(null);
   const touchStart = useRef<{
     x: number; y: number; atTop: boolean; isRotated: boolean;
@@ -79,28 +89,29 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
 
   const canStart = (target: Element, area: HTMLElement) => {
     if (target.closest("input, textarea, select, [data-panel-swipe-ignore]")) return null;
-    if (findHorizontalScroller(target, area)) return null;
-    const scroller = findVerticalScroller(target, area);
-    const isRotated = rotated || Boolean(area.closest(".fs-landscape"));
-    return { atTop: !scroller || scroller.scrollTop <= 1, isRotated };
+    const { horizontal, vertical } = inspectSwipeScrollers(target, area);
+    if (horizontal) return null;
+    const isRotated = propsRef.current.rotated || Boolean(area.closest(".fs-landscape"));
+    return { atTop: !vertical || vertical.scrollTop <= 1, isRotated };
   };
 
   const commit = (
     x: number, y: number, endX: number, endY: number,
     atTop: boolean, isRotated: boolean, axis: "x" | "y" | null = null,
   ) => {
+    const { panel: curPanel, onChange: notify, allowPullDownClose: canClose } = propsRef.current;
     const { dx, dy } = toPanelDelta(endX - x, endY - y, isRotated);
     if (axis !== "y" && Math.abs(dx) >= TAB_SWIPE_DISTANCE && Math.abs(dx) > Math.abs(dy) * AXIS_RATIO) {
       const next: PanelTab = dx < 0 ? "episodes" : "detail";
-      if (next !== panel) {
+      if (next !== curPanel) {
         armClickSuppression();
-        onChange(next);
+        notify(next);
       }
       return;
     }
-    if (allowPullDownClose && axis !== "x" && atTop && dy >= CLOSE_SWIPE_DISTANCE && dy > Math.abs(dx) * AXIS_RATIO) {
+    if (canClose && axis !== "x" && atTop && dy >= CLOSE_SWIPE_DISTANCE && dy > Math.abs(dx) * AXIS_RATIO) {
       armClickSuppression();
-      onChange(null);
+      notify(null);
     }
   };
 
@@ -129,20 +140,44 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
   useEffect(() => {
     const area = areaRef.current;
     if (!area) return;
+    let moveAttached = false;
+    const detachMove = () => {
+      if (!moveAttached) return;
+      moveAttached = false;
+      area.removeEventListener("touchmove", move);
+      area.removeEventListener("touchend", finish);
+      area.removeEventListener("touchcancel", cancel);
+    };
     /* Touch events use native listeners because Pointer Events are cancelled once the browser
-       takes over native scrolling; mouse and pen input still uses the Pointer Events above. */
+       takes over native scrolling; mouse and pen input still uses the Pointer Events above.
+       Bind non-passive touchmove lazily during an active qualifying touch so vertical list
+       scrolling stays compositor-threaded whenever no swipe/pull-to-close gesture is live. */
     const begin = (event: TouchEvent) => {
       clearClickSuppression();
-      if (event.touches.length !== 1) { touchStart.current = null; return; }
+      if (event.touches.length !== 1) {
+        touchStart.current = null;
+        detachMove();
+        return;
+      }
       const touch = event.touches[0];
       const start = canStart(event.target as Element, area);
-      if (!start) { touchStart.current = null; return; }
+      if (!start) {
+        touchStart.current = null;
+        detachMove();
+        return;
+      }
       touchStart.current = {
         x: touch.clientX, y: touch.clientY,
         atTop: start.atTop, isRotated: start.isRotated,
         lastX: touch.clientX, lastY: touch.clientY,
         axis: null,
       };
+      if (!moveAttached) {
+        moveAttached = true;
+        area.addEventListener("touchmove", move, { passive: false });
+        area.addEventListener("touchend", finish, { passive: true });
+        area.addEventListener("touchcancel", cancel, { passive: true });
+      }
     };
     const move = (event: TouchEvent) => {
       const gesture = touchStart.current;
@@ -151,9 +186,18 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
       gesture.lastX = touch.clientX;
       gesture.lastY = touch.clientY;
       const { dx, dy } = toPanelDelta(touch.clientX - gesture.x, touch.clientY - gesture.y, gesture.isRotated);
+      const canClose = propsRef.current.allowPullDownClose;
       if (!gesture.axis && (Math.abs(dx) >= AXIS_LOCK_DISTANCE || Math.abs(dy) >= AXIS_LOCK_DISTANCE)) {
         if (Math.abs(dx) > Math.abs(dy) * AXIS_RATIO) gesture.axis = "x";
-        else if (Math.abs(dy) > Math.abs(dx)) gesture.axis = "y";
+        else if (Math.abs(dy) > Math.abs(dx)) {
+          gesture.axis = "y";
+          // Release non-passive touchmove immediately for ordinary vertical scrolling.
+          if (!(canClose && gesture.atTop && dy > 0)) {
+            touchStart.current = null;
+            detachMove();
+            return;
+          }
+        }
       }
       if (gesture.axis === "x") {
         /* Claim clearly horizontal tab swipes so native vertical scroll cannot steal or cancel them. */
@@ -161,11 +205,12 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
         return;
       }
       /* Stop native pull/overscroll only when a downward swipe at the top should close a bottom sheet. */
-      if (allowPullDownClose && gesture.atTop && dy > 8 && dy > Math.abs(dx) * AXIS_RATIO) {
+      if (canClose && gesture.atTop && dy > 8 && dy > Math.abs(dx) * AXIS_RATIO) {
         if (event.cancelable) event.preventDefault();
       }
     };
     const finish = (event: TouchEvent) => {
+      detachMove();
       const gesture = touchStart.current;
       touchStart.current = null;
       if (!gesture) return;
@@ -177,19 +222,16 @@ export function PanelSwipeArea({ panel, onChange, rotated = false, allowPullDown
       );
     };
     const cancel = () => {
+      detachMove();
       touchStart.current = null;
     };
     area.addEventListener("touchstart", begin, { passive: true });
-    area.addEventListener("touchmove", move, { passive: false });
-    area.addEventListener("touchend", finish, { passive: true });
-    area.addEventListener("touchcancel", cancel, { passive: true });
     return () => {
+      detachMove();
       area.removeEventListener("touchstart", begin);
-      area.removeEventListener("touchmove", move);
-      area.removeEventListener("touchend", finish);
-      area.removeEventListener("touchcancel", cancel);
     };
-  }, [panel, onChange, rotated, allowPullDownClose]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return <div
     ref={areaRef}

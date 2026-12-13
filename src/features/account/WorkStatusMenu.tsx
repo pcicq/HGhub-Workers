@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Button } from "../../shared/ui/ios/controls";
 import { ICheck, IChevronDown } from "../../shared/ui/icons";
-import { N_, tr } from "../../shared/i18n";
+import { N_, tr, type MessageKey } from "../../shared/i18n";
 import { registerOverlayBack } from "../../shared/lib/back";
 
 export type WorkStatus = "all" | "ongoing" | "finished";
 export type WorkStatusCounts = { ongoing: number; finished: number } | null;
 
-const OPTIONS: { value: WorkStatus; label: string }[] = [
-  { value: "all", label: "全部" },
-  { value: "ongoing", label: N_("连载中") },
-  { value: "finished", label: "已完结" },
+const OPTIONS: { value: WorkStatus; label: MessageKey }[] = [
+  { value: "all", label: N_("common.all") },
+  { value: "ongoing", label: N_("account.ongoing") },
+  { value: "finished", label: N_("account.completed") },
 ];
 
 const optionIndex = (status: WorkStatus) => OPTIONS.findIndex(option => option.value === status);
@@ -101,20 +101,20 @@ export function WorkStatusMenu({ status, counts, total, onChange, className = ""
 
   return <div ref={wrapRef} className={`ios-sort-control ${className}`.trim()}>
     <Button ref={buttonRef} data-work-status-trigger
-      aria-label={active ? tr("筛选作品状态：{0}", activeLabel) : tr("筛选作品状态")}
+      aria-label={active ? tr("account.filterWorksWithValue", activeLabel) : tr("account.filterWorks")}
       aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
       onClick={() => setOpen(current => !current)} onKeyDown={onTriggerKeyDown}
       className="group inline-flex min-h-9 min-w-0 items-center gap-1.5 rounded-full px-1.5 text-left pressable">
-      <span className="text-[14px] font-bold text-on">{tr("作品")}</span>
+      <span className="text-[14px] font-bold text-on">{tr("account.works")}</span>
       <span className="text-[12px] text-mut tabular-nums">{total}</span>
       {active && <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-primary">
         {activeLabel}{activeCount !== null ? ` ${activeCount}` : ""}
       </span>}
       <IChevronDown size={14} aria-hidden="true" className={`text-mut transition-transform ${open ? "rotate-180" : ""}`} />
     </Button>
-    {open && <div ref={menuRef} id={menuId} role="menu" aria-label={tr("作品状态筛选")}
+    {open && <div ref={menuRef} id={menuId} role="menu" aria-label={tr("account.workStatusFilter")}
       className="ios-sort-menu" style={{ left: 0, right: "auto", width: 196 }} onKeyDown={onMenuKeyDown}>
-      <span className="ios-sort-menu-title">{tr("作品状态筛选")}</span>
+      <span className="ios-sort-menu-title">{tr("account.workStatusFilter")}</span>
       {OPTIONS.map(option => {
         const count = option.value === "all" ? total : option.value === "finished" ? counts?.finished : counts?.ongoing;
         const checked = status === option.value;

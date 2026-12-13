@@ -3,7 +3,7 @@ import type { TagGroup, TagItem } from "../../shared/api/types";
 import { STORAGE_KEYS } from "../../shared/storage/storage";
 
 const PROBE_CONCURRENCY = 6;
-const UNIMPLEMENTED_RE = /未实现|unimplemented|not implemented/i;
+const UNIMPLEMENTED_RE = /\bSRC_UNSUPPORTED\b|未实现|unimplemented|not implemented/i;
 
 type StoredRead =
   | { status: "hit"; categories: TagGroup[] }
@@ -73,6 +73,7 @@ function extractTotal(res: { items?: unknown[]; pagination?: { total?: number } 
 }
 
 function isUnimplemented(error: unknown): boolean {
+  if ((error as { code?: string } | null)?.code === "SRC_UNSUPPORTED") return true;
   const message = error instanceof Error ? error.message : String(error ?? "");
   return UNIMPLEMENTED_RE.test(message);
 }

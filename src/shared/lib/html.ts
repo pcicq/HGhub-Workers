@@ -1,23 +1,9 @@
 import { LOCAL } from "../api/api";
 import DOMPurify from "dompurify";
 import { isStrictSecurity, setStrictSecurity } from "./securityMode";
+import { getSiteOrigin, setSiteOrigin } from "./siteOrigin";
 
-export { isStrictSecurity, setStrictSecurity };
-
-/** 当前激活视频源的协议与域名（由线路/视频源同步注入，壳本体不硬编码任何站点域名） */
-let activeSiteOrigin = "";
-
-/** 同步当前生效线路的协议与域名，用于识别正文中的同源站内视频链接 */
-export function setSiteOrigin(base: string): void {
-  try {
-    const u = new URL(base.trim());
-    if (u.protocol === "http:" || u.protocol === "https:") {
-      activeSiteOrigin = u.origin;
-      return;
-    }
-  } catch { /* ignore invalid base */ }
-  activeSiteOrigin = "";
-}
+export { isStrictSecurity, setStrictSecurity, getSiteOrigin, setSiteOrigin };
 
 function isInternalWebviewHost(host: string): boolean {
   const h = host.replace(/\.+$/, "").toLowerCase();
@@ -66,7 +52,8 @@ function abs(raw: string, strict = isStrictSecurity()): string {
   const s = (raw || "").trim();
   if (!s) return "";
   try {
-    const url = activeSiteOrigin ? new URL(s, activeSiteOrigin) : new URL(s);
+    const origin = getSiteOrigin();
+    const url = origin ? new URL(s, origin) : new URL(s);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return "";
     if (isInternalWebviewHost(url.hostname)) return "";
     if (strict && isPrivateOrLocalHost(url.hostname)) return "";
@@ -199,13 +186,14 @@ export function parseInternalVideoId(
   const pat = typeof videoIdPathPattern === "string" ? videoIdPathPattern.trim() : "";
   if (!pat || pat.length > 128) return null;
   let parsed: URL;
+  const origin = getSiteOrigin();
   try {
-    parsed = activeSiteOrigin ? new URL(trimmed, activeSiteOrigin) : new URL(trimmed);
+    parsed = origin ? new URL(trimmed, origin) : new URL(trimmed);
   } catch {
     return null;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  const allowedOrigins = new Set<string>(activeSiteOrigin ? [activeSiteOrigin] : []);
+  const allowedOrigins = new Set<string>(origin ? [origin] : []);
   for (const candidate of extraOrigins) {
     try {
       const originUrl = new URL(candidate.trim());

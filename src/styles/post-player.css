@@ -4,9 +4,11 @@
 .post-player:-webkit-full-screen { width:100vw; height:100vh; height:100dvh; }
 .post-player .player-inline-controls {
   position:absolute; z-index:2; inset-inline:0; bottom:0;
-  padding:4px 12px 8px; opacity:1; transition:opacity .18s ease;
+  padding:16px 12px 8px; opacity:1; transition:opacity .18s ease;
+  background:linear-gradient(to top,rgb(0 0 0 / .62),rgb(0 0 0 / .2) 65%,transparent);
   color:#fff; text-shadow:0 1px 3px rgb(0 0 0 / .8);
 }
+.post-player[data-controls-hidden=true] .player-inline-controls { opacity:0; pointer-events:none; }
 .post-player[data-fullscreen=true] .player-inline-controls {
   padding-left:max(16px,var(--sal,0px),env(safe-area-inset-left,0px));
   padding-right:max(16px,var(--sar,0px),env(safe-area-inset-right,0px));
@@ -17,7 +19,7 @@
 .post-player-seek-wrap .hg-range { width:100%; min-width:0; flex:1; min-height:28px; }
 .post-player-seek-pill {
   position:absolute; bottom:calc(100% + 6px); transform:translateX(-50%); pointer-events:none;
-  padding:3px 10px; border-radius:999px; background:rgb(10 13 18 / .82); backdrop-filter:blur(10px);
+  padding:3px 10px; border-radius:999px; background:rgb(14 18 24 / .94);
   box-shadow:0 4px 14px rgb(0 0 0 / .45), inset 0 0 0 1px rgb(255 255 255 / .15);
   font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap;
 }
@@ -38,7 +40,6 @@
   width:44px; height:44px; min-width:44px; min-height:44px;
   padding:0; border-radius:999px; color:#fff;
 }
-.post-player-actions svg { filter:drop-shadow(0 1px 2px rgb(0 0 0 / .75)); }
 .post-player-actions>.ios-button:focus-visible { outline:2px solid #fff; outline-offset:-2px; }
 /* Touch devices have no hover; only fine-pointer desktops fade the controls. */
 @media (hover:hover) and (pointer:fine) {

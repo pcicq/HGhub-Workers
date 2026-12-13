@@ -1,10 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Loader } from "../../shared/ui/ios/effects";
 
 const SAMPLE_MS = 500;
 const WINDOW_MS = 1600;
 const STALL_MS = 2500;
+
+const subscribeDocVisible = (listener: () => void) => {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+};
+const getDocVisible = () => (typeof document === "undefined" ? true : !document.hidden);
 
 export function formatNetSpeed(bytesPerSec: number): string {
   if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 KB/s";
@@ -18,17 +25,18 @@ export function formatNetSpeed(bytesPerSec: number): string {
 
 /**
  * Samples live Rust media-proxy receive throughput ONLY while `active` is true
- * (i.e. while a player buffering/loading indicator is visible). Zero background
- * IPC or timers during smooth playback.
+ * and the document is visible. Zero background IPC or timers while hidden or during smooth playback.
  */
 export function useMediaSpeed(active: boolean): { bytesPerSec: number | null; stalled: boolean } {
+  const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
+  const running = active && docVisible;
   const [state, setState] = useState<{ bytesPerSec: number | null; stalled: boolean }>({
     bytesPerSec: null,
     stalled: false,
   });
 
   useEffect(() => {
-    if (!active) {
+    if (!running) {
       setState({ bytesPerSec: null, stalled: false });
       return;
     }
@@ -43,7 +51,7 @@ export function useMediaSpeed(active: boolean): { bytesPerSec: number | null; st
     let zeroSince: number | null = null;
 
     const poll = async () => {
-      if (!alive || inFlight) return;
+      if (!alive || inFlight || (typeof document !== "undefined" && document.hidden)) return;
       inFlight = true;
       try {
         const bytes = await invoke<number>("media_rx_bytes");
@@ -66,7 +74,9 @@ export function useMediaSpeed(active: boolean): { bytesPerSec: number | null; st
           const stalled = zeroSince !== null && now - zeroSince >= STALL_MS;
           setState({ bytesPerSec: bps, stalled });
         }
-        timer = window.setTimeout(() => { void poll(); }, SAMPLE_MS);
+        if (alive && (typeof document === "undefined" || !document.hidden)) {
+          timer = window.setTimeout(() => { void poll(); }, SAMPLE_MS);
+        }
       } catch {
         // Mocked or browser-only environment without media_rx_bytes: stop polling quietly.
       } finally {
@@ -79,15 +89,30 @@ export function useMediaSpeed(active: boolean): { bytesPerSec: number | null; st
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [active]);
+  }, [running]);
 
   return state;
 }
 
-export function BufferingIndicator({ className = "" }: { className?: string }) {
-  const { bytesPerSec, stalled } = useMediaSpeed(true);
+export function BufferingIndicator({ className = "", active = true, delayMs = 0 }: {
+  className?: string;
+  active?: boolean;
+  delayMs?: number;
+}) {
+  const docVisible = useSyncExternalStore(subscribeDocVisible, getDocVisible, getDocVisible);
+  const eligible = active && docVisible;
+  const [delayElapsed, setDelayElapsed] = useState(false);
+  useEffect(() => {
+    setDelayElapsed(false);
+    if (!eligible || delayMs <= 0) return;
+    const timer = window.setTimeout(() => setDelayElapsed(true), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [eligible, delayMs]);
+  const showing = eligible && (delayMs <= 0 || delayElapsed);
+  const { bytesPerSec, stalled } = useMediaSpeed(showing);
+  if (!showing) return null;
   return (
-    <div className={`flex flex-col items-center justify-center gap-2 pointer-events-none ${className}`.trim()}>
+    <div data-playback-buffering="" className={`flex flex-col items-center justify-center gap-2 pointer-events-none ${className}`.trim()}>
       <Loader className="w-9 h-9 spinner" />
       {bytesPerSec !== null && (
         <span

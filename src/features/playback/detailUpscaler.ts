@@ -15,10 +15,22 @@ type TextureTarget = {
   height: number;
 };
 
+type PassBinding = {
+  name: string;
+  isLuma: boolean;
+  unit: number;
+  sizeLoc: WebGLUniformLocation | null;
+  targetSlot: number;
+};
+
 type PassRuntime = {
   pass: MpvPass;
   program: WebGLProgram;
-  uniforms: Map<string, WebGLUniformLocation | null>;
+  bindings: PassBinding[];
+  outSizeLoc: WebGLUniformLocation | null;
+  saveSlot: number;
+  outWidth: number;
+  outHeight: number;
 };
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string, label: string) {
@@ -73,14 +85,12 @@ function createTexture(gl: WebGL2RenderingContext, width: number, height: number
 export class DetailUpscaler {
   private readonly gl: WebGL2RenderingContext;
   private readonly passes: PassRuntime[];
-  private readonly targets = new Map<string, TextureTarget>();
+  private readonly targetSlots: (TextureTarget | null)[];
   private readonly textureFormat: TextureFormat;
   private readonly filter: number;
-  private readonly boundUnits: (WebGLTexture | null)[] = Array(8).fill(null);
+  private readonly boundUnits: (WebGLTexture | null)[];
   private sourceWidth = 0;
   private sourceHeight = 0;
-  private outputWidth = 0;
-  private outputHeight = 0;
   private outputTexture: TextureTarget | null = null;
   private sizeKey = "";
 
@@ -95,17 +105,32 @@ export class DetailUpscaler {
     this.textureFormat = canRenderFloat ? "rgba16f" : "rgba8";
     this.filter = canRenderFloat && !canFilterFloat ? gl.NEAREST : gl.LINEAR;
     const passes = parseMpvShader(shaderSource);
+    const slotByName = new Map<string, number>();
+    let maxUnits = 8;
+    for (const pass of passes) {
+      if (pass.save !== null && !slotByName.has(pass.save)) {
+        slotByName.set(pass.save, slotByName.size);
+      }
+      if (pass.binds.length > maxUnits) maxUnits = pass.binds.length;
+    }
+    this.targetSlots = Array<TextureTarget | null>(slotByName.size).fill(null);
+    this.boundUnits = Array<WebGLTexture | null>(maxUnits).fill(null);
     this.passes = passes.map(pass => {
       const program = link(gl, vertexSource, pass.fragment, pass.desc);
-      const uniforms = new Map<string, WebGLUniformLocation | null>();
-      for (const name of pass.binds) {
-        if (name === "LUMA") uniforms.set(`u${name}Size`, gl.getUniformLocation(program, "uLUMASize"));
-        else uniforms.set(`u${name}Size`, gl.getUniformLocation(program, `u${name}Size`));
-        uniforms.set(`u${name}`, gl.getUniformLocation(program, `u${name}`));
-      }
-      uniforms.set("uOutSize", gl.getUniformLocation(program, "uOutSize"));
-      return { pass, program, uniforms };
+      gl.useProgram(program);
+      const bindings: PassBinding[] = pass.binds.map((name, unit) => {
+        const isLuma = name === "LUMA";
+        const samplerLoc = gl.getUniformLocation(program, `u${name}`);
+        if (samplerLoc !== null) gl.uniform1i(samplerLoc, unit);
+        const sizeLoc = gl.getUniformLocation(program, isLuma ? "uLUMASize" : `u${name}Size`);
+        const targetSlot = isLuma ? -1 : (slotByName.get(name) ?? -2);
+        return { name, isLuma, unit, sizeLoc, targetSlot };
+      });
+      const outSizeLoc = gl.getUniformLocation(program, "uOutSize");
+      const saveSlot = pass.save === null ? -1 : (slotByName.get(pass.save) ?? -1);
+      return { pass, program, bindings, outSizeLoc, saveSlot, outWidth: 0, outHeight: 0 };
     });
+    gl.useProgram(null);
   }
 
   get passCount() {
@@ -122,14 +147,20 @@ export class DetailUpscaler {
     this.disposeTargets();
     this.sourceWidth = sourceWidth;
     this.sourceHeight = sourceHeight;
-    this.outputWidth = outputWidth;
-    this.outputHeight = outputHeight;
+    for (let i = 0; i < this.passes.length; i += 1) {
+      const runtime = this.passes[i];
+      runtime.outWidth = Math.max(1, Math.round(sourceWidth * runtime.pass.widthFactor));
+      runtime.outHeight = Math.max(1, Math.round(sourceHeight * runtime.pass.heightFactor));
+    }
     this.sizeKey = key;
   }
 
   private createRenderTarget(width: number, height: number, label: string): TextureTarget {
     const gl = this.gl;
+    // Texture allocation changes the active unit's binding. Restore the cached sampler before drawing.
+    gl.activeTexture(gl.TEXTURE0);
     const texture = createTexture(gl, width, height, this.textureFormat, this.filter);
+    gl.bindTexture(gl.TEXTURE_2D, this.boundUnits[0]);
     const framebuffer = gl.createFramebuffer();
     if (!framebuffer) {
       gl.deleteTexture(texture);
@@ -148,11 +179,13 @@ export class DetailUpscaler {
   }
 
   private disposeTargets() {
-    for (const target of this.targets.values()) {
+    for (let i = 0; i < this.targetSlots.length; i += 1) {
+      const target = this.targetSlots[i];
+      if (!target) continue;
       this.gl.deleteFramebuffer(target.framebuffer);
       this.gl.deleteTexture(target.texture);
+      this.targetSlots[i] = null;
     }
-    this.targets.clear();
     if (this.outputTexture) {
       this.gl.deleteFramebuffer(this.outputTexture.framebuffer);
       this.gl.deleteTexture(this.outputTexture.texture);
@@ -161,22 +194,15 @@ export class DetailUpscaler {
     this.boundUnits.fill(null);
   }
 
-  private targetSize(pass: MpvPass) {
-    return {
-      width: Math.max(1, Math.round(this.sourceWidth * pass.widthFactor)),
-      height: Math.max(1, Math.round(this.sourceHeight * pass.heightFactor)),
-    };
-  }
-
-  private targetFor(name: string, width: number, height: number, label: string) {
-    const existing = this.targets.get(name);
+  private targetForSlot(slot: number, width: number, height: number, label: string) {
+    const existing = this.targetSlots[slot];
     if (existing && existing.width === width && existing.height === height) return existing;
     if (existing) {
       this.gl.deleteFramebuffer(existing.framebuffer);
       this.gl.deleteTexture(existing.texture);
     }
     const target = this.createRenderTarget(width, height, label);
-    this.targets.set(name, target);
+    this.targetSlots[slot] = target;
     return target;
   }
 
@@ -188,22 +214,24 @@ export class DetailUpscaler {
     gl.disable(gl.BLEND);
     this.boundUnits.fill(null);
 
-    for (const runtime of this.passes) {
-      const { pass } = runtime;
-      const outSize = this.targetSize(pass);
-      const targetName = pass.save ?? "__detail";
-      const target = targetName === "__detail"
-        ? (this.outputTexture && this.outputTexture.width === outSize.width && this.outputTexture.height === outSize.height
-          ? this.outputTexture
-          : (() => {
-              if (this.outputTexture) {
-                gl.deleteFramebuffer(this.outputTexture.framebuffer);
-                gl.deleteTexture(this.outputTexture.texture);
-              }
-              this.outputTexture = this.createRenderTarget(outSize.width, outSize.height, pass.desc);
-              return this.outputTexture;
-            })())
-        : this.targetFor(targetName, outSize.width, outSize.height, pass.desc);
+    for (let p = 0; p < this.passes.length; p += 1) {
+      const runtime = this.passes[p];
+      const { pass, bindings, saveSlot, outWidth, outHeight } = runtime;
+      let target: TextureTarget;
+      if (saveSlot < 0) {
+        if (this.outputTexture && this.outputTexture.width === outWidth && this.outputTexture.height === outHeight) {
+          target = this.outputTexture;
+        } else {
+          if (this.outputTexture) {
+            gl.deleteFramebuffer(this.outputTexture.framebuffer);
+            gl.deleteTexture(this.outputTexture.texture);
+          }
+          this.outputTexture = this.createRenderTarget(outWidth, outHeight, pass.desc);
+          target = this.outputTexture;
+        }
+      } else {
+        target = this.targetForSlot(saveSlot, outWidth, outHeight, pass.desc);
+      }
 
       // Unbind only sampler units that still hold the destination texture to avoid feedback loops.
       for (let u = 0; u < this.boundUnits.length; u += 1) {
@@ -214,30 +242,33 @@ export class DetailUpscaler {
         }
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-      gl.viewport(0, 0, outSize.width, outSize.height);
+      gl.viewport(0, 0, outWidth, outHeight);
       gl.useProgram(runtime.program);
 
-      let unit = 0;
-      for (const bind of pass.binds) {
+      for (let b = 0; b < bindings.length; b += 1) {
+        const binding = bindings[b];
         let tex: WebGLTexture;
-        if (bind === "LUMA") {
+        let inWidth: number;
+        let inHeight: number;
+        if (binding.isLuma) {
           tex = videoTexture;
-          gl.uniform2f(runtime.uniforms.get("uLUMASize") ?? null, this.sourceWidth, this.sourceHeight);
+          inWidth = this.sourceWidth;
+          inHeight = this.sourceHeight;
         } else {
-          const input = this.targets.get(bind);
-          if (!input) throw new Error(`Missing detail input "${bind}" for pass "${pass.desc}"`);
+          const input = binding.targetSlot >= 0 ? this.targetSlots[binding.targetSlot] : null;
+          if (!input) throw new Error(`Missing detail input "${binding.name}" for pass "${pass.desc}"`);
           tex = input.texture;
-          gl.uniform2f(runtime.uniforms.get(`u${bind}Size`) ?? null, input.width, input.height);
+          inWidth = input.width;
+          inHeight = input.height;
         }
-        if (this.boundUnits[unit] !== tex) {
-          gl.activeTexture(gl.TEXTURE0 + unit);
+        if (binding.sizeLoc !== null) gl.uniform2f(binding.sizeLoc, inWidth, inHeight);
+        if (this.boundUnits[binding.unit] !== tex) {
+          gl.activeTexture(gl.TEXTURE0 + binding.unit);
           gl.bindTexture(gl.TEXTURE_2D, tex);
-          this.boundUnits[unit] = tex;
+          this.boundUnits[binding.unit] = tex;
         }
-        gl.uniform1i(runtime.uniforms.get(`u${bind}`) ?? null, unit);
-        unit += 1;
       }
-      gl.uniform2f(runtime.uniforms.get("uOutSize") ?? null, outSize.width, outSize.height);
+      if (runtime.outSizeLoc !== null) gl.uniform2f(runtime.outSizeLoc, outWidth, outHeight);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 

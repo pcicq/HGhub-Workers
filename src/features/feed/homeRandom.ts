@@ -3,8 +3,9 @@ import { STORAGE_KEYS } from "../../shared/storage/storage";
 const MAX_STORED_SCOPES = 40;
 const MAX_RECENT_IDS = 180;
 
-export const HOME_RANDOM_PAGE_POOL = 120;
-export const PINNED_RANDOM_PAGE_POOL = 40;
+export const HOME_RANDOM_PAGE_POOL = 20;
+export const PINNED_RANDOM_PAGE_POOL = 15;
+const RANDOM_FRONT_TIER_PAGES = 8;
 
 const recentBySource = new Map<string, number[]>();
 
@@ -33,7 +34,7 @@ export function shuffle<T>(arr: readonly T[]): T[] {
   return a;
 }
 
-/** 生成去重随机页码队列，跨多页均匀采样并尽量避免连续两轮抽中同一首页。 */
+/** 生成去重随机页码队列：优先在前排高鲜活页内随机抽样，再顺延至池内其余页，并避开连续重复首抽页。 */
 export function buildRandomPageDeck(
   totalPages: number,
   options?: { maxPoolPages?: number; excludeFirst?: number; exclude?: ReadonlySet<number> },
@@ -41,13 +42,18 @@ export function buildRandomPageDeck(
   const maxPool = options?.maxPoolPages ?? HOME_RANDOM_PAGE_POOL;
   const cap = Math.max(1, Math.min(Math.floor(totalPages), maxPool));
   const excluded = options?.exclude;
-  const pages: number[] = [];
+  const front: number[] = [];
+  const rest: number[] = [];
+  const frontCap = Math.min(cap, RANDOM_FRONT_TIER_PAGES);
   for (let p = 1; p <= cap; p++) {
-    if (!excluded?.has(p)) pages.push(p);
+    if (excluded?.has(p)) continue;
+    if (p <= frontCap) front.push(p);
+    else rest.push(p);
   }
-  const deck = shuffle(pages);
+  const deck = [...shuffle(front), ...shuffle(rest)];
   if (options?.excludeFirst && deck.length > 1 && deck[0] === options.excludeFirst) {
-    const swapAt = 1 + randomIndex(deck.length - 1);
+    const swapRange = front.length > 1 ? front.length - 1 : deck.length - 1;
+    const swapAt = 1 + randomIndex(swapRange);
     [deck[0], deck[swapAt]] = [deck[swapAt], deck[0]];
   }
   return deck;

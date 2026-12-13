@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { tr } from "../i18n";
+import { mergeContentTagLists } from "../lan/merge";
 
 export type ContentPreferences = { blockedTags: string[]; pinnedTags: string[]; paused: boolean; hideUntagged: boolean };
 export const CONTENT_PREFERENCES_KEY = "hghubx_content_preferences_v1";
@@ -51,6 +52,21 @@ function tagIndex(preferences: ContentPreferences) {
   return index;
 }
 
+const pinnedSets = new WeakMap<ContentPreferences, ReadonlySet<string>>();
+function pinnedSet(preferences: ContentPreferences): ReadonlySet<string> {
+  let set = pinnedSets.get(preferences);
+  if (!set) {
+    const next = new Set<string>();
+    for (const tag of preferences.pinnedTags) {
+      const key = normalizeTag(tag);
+      if (key) next.add(key);
+    }
+    pinnedSets.set(preferences, next);
+    set = next;
+  }
+  return set;
+}
+
 export function blockReason(tags: readonly string[] | undefined, preferences: ContentPreferences): string | null {
   if (preferences.paused || (!preferences.hideUntagged && !preferences.blockedTags.length)) return null;
   const index = tagIndex(preferences);
@@ -62,8 +78,8 @@ export function blockReason(tags: readonly string[] | undefined, preferences: Co
     const rank = index.get(key);
     if (rank !== undefined && rank < first) first = rank;
   }
-  if (!hasTags) return preferences.hideUntagged ? tr("未提供标签") : null;
-  return first < Infinity ? tr("屏蔽标签：{0}", preferences.blockedTags[first]) : null;
+  if (!hasTags) return preferences.hideUntagged ? tr("content.noTagsProvided") : null;
+  return first < Infinity ? tr("content.blockedTag", preferences.blockedTags[first]) : null;
 }
 
 type Snapshot = { preferences: ContentPreferences; revision: number; storageError: string | null };
@@ -71,20 +87,24 @@ let snapshot: Snapshot = { preferences: readPreferences(), revision: 0, storageE
 const listeners = new Set<() => void>();
 const same = (a: ContentPreferences, b: ContentPreferences) => JSON.stringify(a) === JSON.stringify(b);
 const emit = () => listeners.forEach(listener => listener());
+function setSnapshot(next: Snapshot) {
+  snapshot = next;
+  combinedSnapshot = { ...snapshot, ...actions };
+}
 function update(next: ContentPreferences) {
   const preferences = normalizePreferences(next);
   if (same(snapshot.preferences, preferences) && !snapshot.storageError) return;
   let storageError: string | null = null;
   try { localStorage.setItem(CONTENT_PREFERENCES_KEY, JSON.stringify(preferences)); }
-  catch { storageError = tr("本次偏好已生效，但本机保存失败；重启后可能恢复原设置。"); }
-  snapshot = { preferences, revision: snapshot.revision + 1, storageError };
+  catch { storageError = tr("content.preferenceAppliedForThisSessionBut"); }
+  setSnapshot({ preferences, revision: snapshot.revision + 1, storageError });
   emit();
 }
 function onStorage(event: StorageEvent) {
   if (event.key !== CONTENT_PREFERENCES_KEY && event.key !== null) return;
   const preferences = readPreferences();
   if (same(snapshot.preferences, preferences) && !snapshot.storageError) return;
-  snapshot = { preferences, revision: snapshot.revision + 1, storageError: null };
+  setSnapshot({ preferences, revision: snapshot.revision + 1, storageError: null });
   emit();
 }
 function subscribe(listener: () => void) {
@@ -95,14 +115,13 @@ function subscribe(listener: () => void) {
     if (!listeners.size) window.removeEventListener("storage", onStorage);
   };
 }
-const getSnapshot = () => snapshot;
 const actions = {
   blockTags(tags: string[]) { update({ ...snapshot.preferences, blockedTags: [...snapshot.preferences.blockedTags, ...(Array.isArray(tags) ? tags : [])] }); },
   unblockTag(tag: string) { update({ ...snapshot.preferences, blockedTags: snapshot.preferences.blockedTags.filter(name => normalizeTag(name) !== normalizeTag(tag)) }); },
   togglePinnedTag(tag: string) {
     const name = displayTag(tag), key = normalizeTag(name);
     if (!name || !key || name.length > MAX_TAG_LENGTH) return;
-    const exists = snapshot.preferences.pinnedTags.some(item => normalizeTag(item) === key);
+    const exists = pinnedSet(snapshot.preferences).has(key);
     update({
       ...snapshot.preferences,
       pinnedTags: exists
@@ -114,23 +133,32 @@ const actions = {
   setHideUntagged(hideUntagged: boolean) { if (typeof hideUntagged === "boolean") update({ ...snapshot.preferences, hideUntagged }); },
   clearBlockedTags() { update({ ...snapshot.preferences, blockedTags: [] }); },
   isTagBlocked(tag: string) { return tagIndex(snapshot.preferences).has(normalizeTag(tag)); },
-  isTagPinned(tag: string) { return snapshot.preferences.pinnedTags.some(item => normalizeTag(item) === normalizeTag(tag)); },
+  isTagPinned(tag: string) { return pinnedSet(snapshot.preferences).has(normalizeTag(tag)); },
   blockReason(tags: readonly string[] | undefined) { return blockReason(tags, snapshot.preferences); },
 };
 
-export function mergeContentPreferences(incoming: Partial<ContentPreferences> | null | undefined): void {
+type ContentPreferencesHookValue = Snapshot & typeof actions;
+let combinedSnapshot: ContentPreferencesHookValue = { ...snapshot, ...actions };
+const getCombinedSnapshot = () => combinedSnapshot;
+
+export function mergeContentPreferences(
+  incoming: Partial<ContentPreferences> | null | undefined,
+  options?: { overwriteBooleans?: boolean },
+): void {
   if (!incoming || typeof incoming !== "object") return;
   const cur = snapshot.preferences;
+  const merged = mergeContentTagLists(cur, incoming);
   update({
-    blockedTags: Array.isArray(incoming.blockedTags) ? [...cur.blockedTags, ...incoming.blockedTags] : cur.blockedTags,
-    pinnedTags: Array.isArray(incoming.pinnedTags) ? [...cur.pinnedTags, ...incoming.pinnedTags] : cur.pinnedTags,
-    paused: typeof incoming.paused === "boolean" ? incoming.paused : cur.paused,
-    hideUntagged: typeof incoming.hideUntagged === "boolean" ? incoming.hideUntagged : cur.hideUntagged,
+    ...merged,
+    paused: options?.overwriteBooleans === true && typeof incoming.paused === "boolean" ? incoming.paused : cur.paused,
+    hideUntagged:
+      options?.overwriteBooleans === true && typeof incoming.hideUntagged === "boolean"
+        ? incoming.hideUntagged
+        : cur.hideUntagged,
   });
 }
 
 /** A single stable external snapshot keeps settings, cards and the player in sync. */
-export function useContentPreferences() {
-  const current = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return { ...current, ...actions };
+export function useContentPreferences(): ContentPreferencesHookValue {
+  return useSyncExternalStore(subscribe, getCombinedSnapshot, getCombinedSnapshot);
 }

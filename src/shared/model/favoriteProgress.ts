@@ -46,11 +46,11 @@ export function formatWatchProgress(
   if (!progress) return undefined;
   if (isEpisodeFinished(progress)) {
     if (isFinished && latestCount > 0 && progress.ep >= latestCount) {
-      return tr("已看完 · 全 {0} 集", latestCount);
+      return tr("shared.finishedAllEps", latestCount);
     }
-    return tr("已看完第 {0} 集", progress.ep);
+    return tr("shared.finishedEp", progress.ep);
   }
-  return progress.t >= 1 ? tr("第 {0} 集 · {1}", progress.ep, fmtTime(progress.t)) : tr("第 {0} 集", progress.ep);
+  return progress.t >= 1 ? tr("common.epWithValue", progress.ep, fmtTime(progress.t)) : tr("common.ep", progress.ep);
 }
 
 /** Episodes still unwatched from the recorded position, regardless of finish state. */
@@ -94,29 +94,11 @@ export function favoriteWatchState(
   return unwatchedEpisodeCount(detail, progress) > 0 ? "watching" : "watched";
 }
 
-function parseTimestampMs(raw?: string | number): number {
-  if (typeof raw === "number") {
-    if (!Number.isFinite(raw) || raw <= 0) return 0;
-    return raw < 1e12 ? raw * 1000 : raw;
-  }
-  if (typeof raw !== "string") return 0;
-  const trimmed = raw.trim();
-  if (!trimmed) return 0;
-  const parsed = Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed) ? trimmed.replace(" ", "T") : trimmed);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-}
-
-function detailUpdatedTimestamp(detail: Detail | undefined): number {
-  if (!detail) return 0;
-  return parseTimestampMs(detail.updated_at) || parseTimestampMs(detail.last_ep_at) || parseTimestampMs(detail.created_at);
-}
-
 /**
- * Keep the server/local favorite order for the unfiltered list, which is the
- * order items were added. Detail filters need every detail loaded: unknown
- * entries are omitted rather than guessed, and matching entries sort by the
- * latest update time. Watch state and release state are independent filters;
- * they intersect rather than replace each other.
+ * Keep the server/local favorite order (order items were added) for both
+ * unfiltered and filtered lists. Detail filters need every detail loaded:
+ * unknown entries are omitted rather than guessed. Watch state and release
+ * state are independent filters; they intersect rather than replace each other.
  */
 export function filterFavoriteVideoIds(
   ids: number[],
@@ -126,8 +108,7 @@ export function filterFavoriteVideoIds(
   watchState?: (id: number, detail: Detail) => FavoriteWatchState | null,
 ): number[] {
   if (watchFilter === "all" && seriesFilter === "all") return ids;
-  const origIndex = new Map<number, number>(ids.map((id, i) => [id, i]));
-  const matches = ids.filter(id => {
+  return ids.filter(id => {
     const detail = videoCache[id];
     if (!detail) return false;
     const seriesMatches = seriesFilter === "all"
@@ -135,10 +116,5 @@ export function filterFavoriteVideoIds(
     if (!seriesMatches) return false;
     if (watchFilter === "all") return true;
     return watchState?.(id, detail) === watchFilter;
-  });
-  return matches.sort((a, b) => {
-    const diffTs = detailUpdatedTimestamp(videoCache[b]) - detailUpdatedTimestamp(videoCache[a]);
-    if (diffTs !== 0) return diffTs;
-    return origIndex.get(a)! - origIndex.get(b)!;
   });
 }

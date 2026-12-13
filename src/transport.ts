@@ -33,10 +33,58 @@ export const LOCAL_COMMANDS: Record<string, (args: Record<string, unknown>) => u
   // 上游新增的日志导出/返回键拦截命令：H5 无原生落地能力，返回空形状避免前端解构报错
   "playback_log_export_full": () => ({ filename: "", path: null, content: "", bytes: 0, lineCount: 0, truncated: false, nativeOpened: false }),
   "playback_log_reveal_export": () => false,
+  "playback_log_clear": () => ({ freedBytes: 0, remainingBytes: 0, status: { enabled: false, path: null, error: null, limitMb: 0, unlimited: false, usedBytes: 0, limitBytes: 0 } }),
+  "playback_log_set_limit": () => ({ enabled: false, path: null, error: null, limitMb: 0, unlimited: false, usedBytes: 0, limitBytes: 0 }),
   "set_back_intercept": () => null,
+  // 平台沉浸态/状态栏主题：H5 由浏览器 viewport 接管，纯本地 no-op
+  "set_immersive": () => null,
+  "set_system_bar_theme": () => null,
   // 源插件增强能力：H5 无对应实现，返回空结果避免功能入口报错
   "api_hot_tags": () => ({ items: [] }),
   "api_popular_authors": () => ({ items: [], supported: false }),
+  "api_categories": () => ({ items: [], supported: false }),
+  "api_auth_captcha": () => { throw "H5 渠道不支持验证码（需要 source 插件的账号能力）"; },
+  "api_auth_send_code": () => { throw "H5 渠道不支持发送验证码（需要 source 插件的账号能力）"; },
+  // 社区语言包：H5 只有 zh-CN/zh-TW/en 三个内置包（前端 JSON 直载，不走 RPC），社区包能力不支持
+  "i18n_list_installed": () => [],
+  "i18n_fetch_registry": () => ({ revision: 0, generatedAt: "", sourceKeyCount: 0, packs: [], stale: false, verifiedSignature: false, fetchedAt: 0 }),
+  "i18n_read_pack": () => { throw "H5 渠道不支持社区语言包（仅内置简体/繁体/英文）"; },
+  "i18n_download_pack": () => { throw "H5 渠道不支持下载社区语言包"; },
+  "i18n_remove_pack": () => { throw "H5 渠道不支持社区语言包管理"; },
+  // 视频源插件体系：H5/Workers 无 QuickJS 沙箱与插件存储，整体走空状态降级。
+  // 实际可用的视频源由 line_* 固定线路提供；此处仅保证 UI 不崩、明确提示不支持。
+  "source_state": () => ({ activeSourceId: null, allowUntrusted: false, sources: [] }),
+  "source_cookie_list_all": () => [],
+  "source_cookie_status": () => ({ cookieCount: 0, manualCount: 0, clearanceCount: 0, hasClearance: false, hasLearnedUa: false, preferBrowser: false, updatedAt: null, origins: [] }),
+  "source_take_deep_link": () => null,
+  "source_lan_push_status": () => ({ active: false }),
+  // 写操作 / 需要插件执行环境的命令：明确抛错，前端均有 catch，不会静默失效。
+  "source_activate": () => { throw "H5 渠道不支持视频源插件（请使用线路选择）"; },
+  "source_import": () => { throw "H5 渠道不支持导入视频源插件"; },
+  "source_resolve_import": () => { throw "H5 渠道不支持导入视频源插件"; },
+  "source_preview_import": () => { throw "H5 渠道不支持预览视频源插件"; },
+  "source_commit_preview": () => { throw "H5 渠道不支持视频源插件"; },
+  "source_discard_preview": () => { throw "H5 渠道不支持视频源插件"; },
+  "source_resolve_file_import": () => { throw "H5 渠道不支持文件导入视频源"; },
+  "source_ack_file_import": () => { throw "H5 渠道不支持文件导入视频源"; },
+  "source_peek_file_import": () => { throw "H5 渠道不支持文件导入视频源"; },
+  "source_import_subscription": () => { throw "H5 渠道不支持订阅导入"; },
+  "source_probe_subscription": () => { throw "H5 渠道不支持订阅探测"; },
+  "source_remove": () => { throw "H5 渠道不支持视频源插件"; },
+  "source_remove_many": () => { throw "H5 渠道不支持视频源插件"; },
+  "source_rollback": () => { throw "H5 渠道不支持视频源插件"; },
+  "source_set_allow_untrusted": () => { throw "H5 渠道不支持视频源插件"; },
+  "source_create_share_link": () => { throw "H5 渠道不支持视频源分享链接"; },
+  "source_check_update": () => { throw "H5 渠道不支持视频源插件更新"; },
+  "source_test": () => { throw "H5 渠道不支持视频源插件测试"; },
+  "source_import_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },
+  "source_clear_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },
+  "source_clear_all_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },
+  "source_verify_site": () => { throw "H5 渠道不支持站点验证"; },
+  "source_browser_fetch_complete": () => { throw "H5 渠道不支持浏览器 Fetch 桥接"; },
+  "source_lan_push_start": () => { throw "H5 渠道不支持局域网推送"; },
+  "source_lan_push_stop": () => { throw "H5 渠道不支持局域网推送"; },
+  "source_lan_push_to_tv": () => { throw "H5 渠道不支持局域网推送"; },
 };
 
 /* ── 能力探针 ─────────────────────────────────────────────

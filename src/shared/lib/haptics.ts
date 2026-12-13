@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { isMobile } from "../api/api";
+import { invoke } from "@tauri-apps/api/core";
+import { isHarmony, isIos, isMobile } from "../api/api";
 import { readStorage, STORAGE_KEYS } from "../storage/storage";
 
 export type HapticLevel = "off" | "light" | "medium" | "strong";
@@ -74,6 +75,10 @@ export function triggerHaptic(kind: HapticKind = "tap", overrideLevel?: HapticLe
     const bridge = typeof window !== "undefined" ? window.__HG_HAPTIC__ : undefined;
     if (bridge && typeof bridge.vibrate === "function") {
       bridge.vibrate(ms, amp);
+      return;
+    }
+    if (isIos || isHarmony) {
+      void invoke("trigger_haptic", { kind, level, durationMs: ms, amplitude: amp }).catch(() => {});
       return;
     }
     navigator.vibrate?.(ms);

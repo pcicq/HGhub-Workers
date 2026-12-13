@@ -46,11 +46,17 @@ export function useAutoLoadMore({
       return sentinelRect.top <= scrollerRect.bottom + thresholdPx;
     };
 
+    let scrollRaf: number | null = null;
     const onScroll = () => {
-      if (nearSentinel()) fire();
+      if (scrollRaf !== null) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = null;
+        if (nearSentinel()) fire();
+      });
     };
 
     let io: IntersectionObserver | null = null;
+    let raf: number | null = null;
     if (typeof IntersectionObserver !== "undefined") {
       io = new IntersectionObserver(
         (entries) => {
@@ -59,16 +65,18 @@ export function useAutoLoadMore({
         { root: scroller, rootMargin },
       );
       io.observe(sentinel);
+    } else {
+      scroller.addEventListener("scroll", onScroll, { passive: true });
+      raf = window.requestAnimationFrame(() => {
+        raf = null;
+        if (nearSentinel()) fire();
+      });
     }
 
-    scroller.addEventListener("scroll", onScroll, { passive: true });
-    const raf = window.requestAnimationFrame(() => {
-      if (nearSentinel()) fire();
-    });
-
     return () => {
-      window.cancelAnimationFrame(raf);
-      scroller.removeEventListener("scroll", onScroll);
+      if (raf !== null) window.cancelAnimationFrame(raf);
+      if (scrollRaf !== null) window.cancelAnimationFrame(scrollRaf);
+      if (!io) scroller.removeEventListener("scroll", onScroll);
       io?.disconnect();
     };
   }, [enabled, watchKey, rootMargin, thresholdPx, scrollRef, sentinelRef]);

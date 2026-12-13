@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useStore } from "../../shared/model/store";
+import { useAccount, useNavigationActions, useSourceState } from "../../shared/model/store";
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { IRefresh, IUserF } from "../../shared/ui/icons";
-import { tr } from "../../shared/i18n";
+import { tr, useLocale } from "../../shared/i18n";
 import { AuthorChip } from "./AuthorChip";
 import { loadAuthors, subscribeAuthors, type AuthorItem } from "./authorDirectory";
 
@@ -12,7 +12,10 @@ const BATCH_SIZE = 7;
 
 /** Popular authors on the search landing page; tap opens a profile, follow actions live on the authors page. */
 export function SearchAuthors({ active }: { active: boolean }) {
-  const { push, lineEpoch, follows, activeSource, sourceStateStatus, capabilities } = useStore();
+  const locale = useLocale();
+  const { push } = useNavigationActions();
+  const { followSet } = useAccount();
+  const { lineEpoch, activeSource, sourceStateStatus, capabilities } = useSourceState();
   const [authors, setAuthors] = useState<AuthorItem[] | null>(null);
   const [supported, setSupported] = useState(true);
   const [batch, setBatch] = useState(0);
@@ -40,7 +43,7 @@ export function SearchAuthors({ active }: { active: boolean }) {
       setBatch(0);
       loadedKey.current = cacheKey;
     } catch (cause) {
-      if (sequence.current === token) setError(cause instanceof Error ? cause.message : tr("作者加载失败，请重试"));
+      if (sequence.current === token) setError(cause instanceof Error ? cause.message : tr("authors.couldntLoadAuthorsTryAgain"));
     } finally {
       if (sequence.current === token) setLoading(false);
     }
@@ -57,37 +60,39 @@ export function SearchAuthors({ active }: { active: boolean }) {
   }), [cacheKey]);
   useEffect(() => () => { sequence.current++; }, []);
 
+  const openAuthor = useCallback((author: AuthorItem) => {
+    push({ kind: "user", id: author.id, name: author.name });
+  }, [push]);
+
   if (!canAuthors || !supported) return null;
 
-  const openAuthor = (author: AuthorItem) => push({ kind: "user", id: author.id, name: author.name });
-  const isFollowing = (id: number) => follows.includes(id);
   const topAuthors = (authors ?? []).slice(0, TOP_COUNT);
   const batchCount = Math.max(1, Math.ceil(topAuthors.length / BATCH_SIZE));
   const safeBatch = batch % batchCount;
   const visible = topAuthors.slice(safeBatch * BATCH_SIZE, (safeBatch + 1) * BATCH_SIZE);
 
-  return <Surface role="region" aria-label={tr("热门作者")} aria-busy={loading}
+  return <Surface role="region" aria-label={tr("authors.popularAuthors")} aria-busy={loading}
     className="mt-4 rounded-(--r-md) bg-s2 p-3.5 a-rise">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IUserF size={15} className="text-primary" />{tr("热门作者")}</h2>
-      <Button onClick={() => push({ kind: "authors" })} className="-mr-2 px-2 inline-flex items-center justify-end min-h-9 text-[12px] text-primary font-semibold pressable">{tr("全部作者 ›")}</Button>
+      <h2 className="flex items-center gap-1.5 text-[14px] font-semibold text-on/90"><IUserF size={15} className="text-primary" />{tr("authors.popularAuthors")}</h2>
+      <Button onClick={() => push({ kind: "authors" })} className="-mr-2 px-2 inline-flex items-center justify-end min-h-11 text-[12px] text-primary font-semibold pressable">{tr("authors.allAuthors2")}</Button>
     </div>
     {error && <p role="status" className="mt-2 text-[12px] text-mut break-words">
-      {authors?.length ? tr("刷新失败，保留已加载作者。") : tr("作者暂未加载成功。")}{error}
+      {authors?.length ? tr("authors.refreshFailedKeepingLoadedAuthors") : tr("authors.authorsHaventLoaded")}{error}
     </p>}
     {visible.length > 0 ? <div className="mt-3 flex flex-wrap gap-2">
-      {visible.map(author => <AuthorChip key={author.id} author={author} followed={isFollowing(author.id)} showFollowers={false} holdToFollow={false}
-        onOpen={() => openAuthor(author)} />)}
+      {visible.map(author => <AuthorChip key={author.id} author={author} followed={followSet.has(author.id)} showFollowers={false} holdToFollow={false}
+        locale={locale} onOpen={openAuthor} />)}
     </div> : !error && <p role="status" className="mt-3 text-[13px] text-mut">
-      {loading || authors === null ? tr("正在加载作者…") : tr("暂无可用作者")}
+      {loading || authors === null ? tr("authors.loadingAuthors") : tr("authors.noAuthorsAvailable")}
     </p>}
     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-      <Button onClick={() => void load(true)} disabled={loading} aria-label={tr("刷新作者")}
-        className="-ml-2 px-2 min-h-9 inline-flex items-center gap-1 text-[12px] text-mut pressable">
-        {loading ? <Loader className="w-3 h-3" /> : <IRefresh size={13} />}{loading ? tr("加载中…") : tr("刷新")}
+      <Button onClick={() => void load(true)} disabled={loading} aria-label={tr("authors.refreshAuthors")}
+        className="-ml-2 px-2 min-h-11 inline-flex items-center gap-1 text-[12px] text-mut pressable">
+        {loading ? <Loader className="w-3 h-3" /> : <IRefresh size={13} />}{loading ? tr("common.loading") : tr("common.refresh")}
       </Button>
       {topAuthors.length > BATCH_SIZE && <Button onClick={() => setBatch(value => (value + 1) % batchCount)}
-        className="-mr-2 px-2 min-h-9 inline-flex items-center justify-end text-[12px] text-primary pressable">{tr("换一批")}</Button>}
+        className="-mr-2 px-2 min-h-11 inline-flex items-center justify-end text-[12px] text-primary pressable">{tr("authors.shuffle")}</Button>}
     </div>
   </Surface>;
 }
