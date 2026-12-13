@@ -16,7 +16,7 @@
        → /hg/source?url=                    源广场源包 JSON 同源中转（只放行 hub.zxsos.codes/s/*.json，≤256KB）
        → /hg/source/fetch  POST             插件 fetchAsync 代理（按源包 origins 白名单 + SSRF 防护，透传 x-hg-* 响应头）
        → /hg/source/crypto POST             插件 host.crypto 同步计算（ECDH P-256 / HKDF / AES-256-GCM，私钥不出 Worker）
-       → /huangguo-default.json             内置默认源静态副本（Worker 出口被源广场 403 时仍可自动订阅）
+       → /hongguo-redfruit-default.json    内置默认源静态副本（Worker 出口被源广场 403 时仍可自动订阅）
 ```
 
 上游地址、接口路径、token 都留在 Worker 侧；浏览器只接触同源 `/hg/*`。会话 token 存在 `HttpOnly` + `Secure` + `SameSite=Lax` 的加密 Cookie 里，前端不接触凭据。
@@ -38,10 +38,11 @@
 | `src/h5/source-store.ts` | 浏览器端源包存储（localStorage）：安装列表、激活 id、包结构校验 |
 | `src/h5/source-sandbox.ts` | 插件 iframe 沙箱（`allow-scripts allow-same-origin`）+ postMessage RPC；同步 SHA-256、同步 storage 内存快照、同步 XHR fetch（加密协议源） |
 | `src/h5/source-commands.ts` | `source_*` 命令实现：一键导入 / 预演 / 激活 / 测试 / 业务层插件调用；首次启动从内置副本自动订阅默认源 |
-| `public/huangguo-default.json` | 黄果源包静态副本（`schemaVersion`/`manifest`/`code`/`updateUrls`），默认订阅从同源读取，绕开源广场 403 |
+| `public/hongguo-redfruit-default.json` | 红果短剧源包静态副本（`schemaVersion`/`manifest`/`code`/`updateUrls`），默认订阅从同源读取，绕开源广场 403 |
+| `public/huangguo-default.json` | 黄果源包静态副本（保留供手动切换；其 API 域名对 CF 边缘出口返回 307 自循环，不作为默认） |
 | `workers/tsconfig.json` | Worker 独立类型检查（不引入 CF 类型依赖） |
 | `workers/.dev.vars.example` | 本地口令模板，复制为 `.dev.vars`（已忽略） |
-| `src/transport.ts` | 前端传输层：Tauri 走原生 `invoke`，H5 走 `/hg/rpc` + 能力探针 |
+| `src/transport.ts` | 前端传输层：Tauri 走原生 `invoke`，H5 走 `/hg/rpc` + 能力探针；活跃源存在时按上游映射把 `api_*` 内容/播放命令路由到插件，插件未实现则回退 Worker |
 | `scripts/test-h5-rpc-coverage.mjs` | 静态契约校验：命令覆盖与常量一致性，不通过则 `exit 1` |
 | `scripts/test-h5-worker.mjs` | 运行时冒烟：探针 / 解锁 / 同源 / CSP / SSRF / 媒体缓存 / 线路，不联网，不通过则 `exit 1` |
 
@@ -118,7 +119,7 @@ corepack pnpm h5:deploy
 | 严格安全模式 | 固定开启 | 服务端强制，不提供关闭入口 |
 | 网络诊断 / 播放诊断日志落盘 / 清理缓存 | 降级为空操作 | 浏览器无应用数据目录；缓存由 TTL 控制 |
 | 桌面标题栏 / 窗口缩放 / 屏幕方向 / 退出应用 | 不适用 | 使用无壳网页布局 |
-| 第三方视频源（源广场一键导入） | 支持 | 首次启动自动订阅默认源（`com.hghubx.huangguo`）：从项目内置 `/huangguo-default.json` 同源读取，**不依赖源广场**——Worker 出口访问源广场曾返回 `403 REGION_UNAVAILABLE`，改为静态副本后首启订阅不再受此影响；已装旧默认源的用户会自动替换，用户自己装的源不被覆盖；成功后持久化标记，不再反复导入。也支持 `hghubx://import?url=...` 或网页 `?import=` / `?hghubx=` deep link；源包在浏览器 iframe 沙箱执行，网络经 Worker 按 `manifest.network.origins` 白名单代理，并透传 `x-hg-public-json` 等响应头供源判断公开/加密通道；加密通道由 `/hg/source/crypto` 提供与上游 SDK 一致的 `host.crypto`（ECDH/HKDF/AES-GCM），已按标准实现端到端验证；纯 `browserFetch`（浏览器过检）模式源不支持，需换 HTTP 模式源 |
+| 第三方视频源（源广场一键导入） | 支持 | 首次启动自动订阅默认源（`com.hghubx.hongguo-redfruit`）：从项目内置 `/hongguo-redfruit-default.json` 同源读取，**不依赖源广场**——Worker 出口访问源广场曾返回 `403 REGION_UNAVAILABLE`，改为静态副本后首启订阅不再受此影响；黄果源因 `huangguoai.com` 对 CF 边缘出口返回 307 自循环已不再作为默认，但保留静态副本供手动切换；旧默认源用户会自动迁移；已装旧默认源的用户会自动替换，用户自己装的源不被覆盖；成功后持久化标记，不再反复导入。也支持 `hghubx://import?url=...` 或网页 `?import=` / `?hghubx=` deep link；源包在浏览器 iframe 沙箱执行，网络经 Worker 按 `manifest.network.origins` 白名单代理，并透传 `x-hg-public-json` 等响应头供源判断公开/加密通道；加密通道由 `/hg/source/crypto` 提供与上游 SDK 一致的 `host.crypto`（ECDH/HKDF/AES-GCM），已按标准实现端到端验证；活跃源存在时 `api_feed`/`api_search`/`api_video`/`api_play` 等内容与播放命令按上游 `source_call` 映射路由到插件（H5 此前漏了这一层，导致装了源仍走固定线路），插件未实现的方法回退 Worker；账号/互动类命令仍走 Worker 的既有身份绑定实现；纯 `browserFetch`（浏览器过检）模式源不支持，需换 HTTP 模式源 |
 | 源广场 18+ 内容 | 可见 | 源广场含成人内容源，导入后正常展示；仅限个人学习自用，禁止传播（见顶部警示） |
 
 ## 媒体链路：与桌面端 `media.rs` 的对照
@@ -163,5 +164,6 @@ corepack pnpm h5:deploy
 | 封面 502「封面解密失败」 | 上游更换了封面 AES key/IV，需同步 `media.ts` 与 Rust 侧 `media.rs` |
 | 播放黑屏 | 看 `/hg/hls` 是否为 m3u8、URI 是否全部改写到 `/hg/seg`；再看分片是否 200/206 |
 | 登录后刷新掉登录 | `hg_session` Cookie 被拦截（无痕模式/第三方 Cookie 策略） |
-| 首次进入仍停在源引导页 | 默认源自动订阅失败：打开 Console 看是否有 `内置默认源包结构不合法` 或 `HTTP 4xx`；确认 `/huangguo-default.json` 可访问且包结构为 `{schemaVersion,manifest,code,updateUrls}`。该文件随 `dist/` 一起部署，不经过 Worker 出口，正常不会再出现源广场 403 |
+| 首次进入仍停在源引导页 | 默认源自动订阅失败：打开 Console 看是否有 `内置默认源包结构不合法` 或 `HTTP 4xx`；确认 `/hongguo-redfruit-default.json` 可访问且包结构为 `{schemaVersion,manifest,code,updateUrls}`。该文件随 `dist/` 一起部署，不经过 Worker 出口，正常不会再出现源广场 403 |
 | 默认源装上了但内容为空 | 看 `/hg/source/fetch` 响应是否含 `x-hg-public-json`。走加密握手时检查 `/hg/source/crypto`：正常返回 `{ok:true,result:{...}}`，错误返回 `{error:"SRC_RUNTIME: ..."}`；`invalid or consumed ECDH handle` 表示 Worker isolate 被回收，插件重试会重新建会话。`host.crypto` 已对齐上游 SDK 契约（位置参数 / `.keysB64` 数组 / `.plaintextUtf8`），并已用标准 ECDH + HKDF 验证派生与双向加解密 |
+| 装了源但首页仍 503 | 确认前端是最新版：活跃源存在时 `api_feed` 应被 `src/transport.ts` 路由到插件 `home()`，Network 里不应再出现 `/hg/rpc` 的 `api_feed` 请求；若仍出现，说明浏览器缓存了旧前端，强刷或清缓存。也可用 Console 跑 `Object.keys(localStorage).filter(k=>k.startsWith("hghub_h5_"))` 看 `hghub_h5_default_source_v3` 是否为 `done`、`hghub_h5_active_source_v1` 是否为 `com.hghubx.hongguo-redfruit` |

@@ -188,7 +188,11 @@ const BOOTSTRAP = String.raw`
     var plugin = window.__plugin;
     var fn = plugin && plugin[d.method];
     Promise.resolve()
-      .then(function () { return typeof fn === "function" ? fn(d.args || {}) : null; })
+      .then(function () {
+        // 插件没实现的方法要显式报错，让上层可回退到 Worker 旧实现，而不是静默返回 null
+        if (typeof fn !== "function") throw new Error("__SOURCE_METHOD_NOT_FOUND__:" + d.method);
+        return fn(d.args || {});
+      })
       .then(function (value) {
         parent.postMessage({ __sourceSandbox: true, rpcResult: true, id: d.id, ok: true, value: value }, "*");
       })

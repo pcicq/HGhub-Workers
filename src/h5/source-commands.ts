@@ -50,12 +50,13 @@ function snapshot() {
   };
 }
 
-/** 首次启动默认订阅的源（用户指定）。内置同源副本，避免 Worker 出口被源广场 403 时订阅失败。 */
-const DEFAULT_SOURCE_PATH = "/huangguo-default.json";
-const DEFAULT_SOURCE_ID = "com.hghubx.huangguo";
-const LEGACY_DEFAULT_ID = "com.hghubx.hongguo-redfruit";
+/** 首次启动默认订阅的源。内置同源副本，避免 Worker 出口被源广场 403 时订阅失败。 */
+// 黄果源的 huangguoai.com 对 CF 边缘出口返回 307 自重定向死循环（CloudFront 地区策略），改用红果短剧。
+const DEFAULT_SOURCE_PATH = "/hongguo-redfruit-default.json";
+const DEFAULT_SOURCE_ID = "com.hghubx.hongguo-redfruit";
+const LEGACY_DEFAULT_ID = "com.hghubx.huangguo";
 // 换源必须同时换 key，否则已装旧源的用户会被 done 标记挡住，永远切不过来
-const DEFAULT_DONE_KEY = "hghub_h5_default_source_v2";
+const DEFAULT_DONE_KEY = "hghub_h5_default_source_v3";
 let defaultTask: Promise<void> | null = null;
 let lastDefaultFailAt = 0;
 

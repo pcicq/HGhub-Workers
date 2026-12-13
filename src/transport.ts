@@ -1,4 +1,5 @@
-import { sourceCommands } from "./h5/source-commands";
+import { sourceCommands, invokeSource } from "./h5/source-commands";
+import { sourceStore } from "./h5/source-store";
 
 /**
  * 渠道判断走运行时：同一份 dist 既被 Tauri 打包（frontendDist），也被 Workers 托管（assets），
@@ -111,11 +112,59 @@ async function checkH5Health(): Promise<void> {
 let health: Promise<void> | null = null;
 export const probeH5 = (): Promise<void> => (health ??= checkH5Health());
 
+/**
+ * 上游 v3.8.2 的 api_* 命令 100% 由活跃源插件驱动（src-tauri/src/api/feed.rs 的 source_call）。
+ * H5 没有 Rust 侧 source_call 路由，在这里按同一映射拦截；未装/未激活源时仍回退到 Worker 的固定线路实现。
+ * 参数名与上游插件 method 完全同名（page/size/q/id/kind/...），无需转换。
+ */
+const SOURCE_API_METHODS: Record<string, string> = {
+  api_feed: "home",
+  api_original_videos: "originalVideos",
+  api_topics: "topics",
+  api_topic: "topic",
+  api_tags: "tags",
+  api_hot_tags: "hotTags",
+  api_tag_videos: "tagVideos",
+  api_post_tag: "postTag",
+  api_category: "category",
+  api_rank: "rank",
+  api_search: "search",
+  api_search_hot: "searchHot",
+  api_posts: "posts",
+  api_post: "post",
+  api_post_playback: "postPlayback",
+  api_post_categories: "postCategories",
+  api_post_category: "postCategory",
+  api_related: "related",
+  api_following: "following",
+  api_user: "user",
+  api_user_stats: "userStats",
+  api_user_videos: "userVideos",
+  api_post_comments: "postComments",
+  api_video: "detail",
+  api_play: "playback",
+  api_comments: "comments",
+  api_comment_send: "commentSend",
+};
+
 /** invoke 的 H5 等价实现：命令名与参数形状保持与 Tauri 完全一致 */
 export async function invokeCompat<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isH5) throw new Error("当前构建仅支持 H5 渠道");
   const local = LOCAL_COMMANDS[cmd];
   if (local) return local(args ?? {}) as T;
+
+  // 已激活视频源时，业务读取/播放按上游设计交给插件，不再走 Worker 固定线路
+  const method = SOURCE_API_METHODS[cmd];
+  if (method && sourceStore.getActiveId()) {
+    await probeH5();
+    try {
+      return await invokeSource(method, args ?? {}) as T;
+    } catch (error) {
+      // 插件没实现该方法时回退 Worker 旧实现；其它错误（含站点验证）照常抛出
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.includes("__SOURCE_METHOD_NOT_FOUND__")) throw error;
+    }
+  }
 
   await probeH5();
   let response: Response;
