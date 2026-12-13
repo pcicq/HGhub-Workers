@@ -1,0 +1,331 @@
+/**
+ * 源插件运行时（Web Worker + QuickJS WASM）。
+ *
+ * 上游 HGhubX 用 Rust + rquickjs 执行源插件，host primitive 由 Rust 同步注入。
+ * H5 用 quickjs-emscripten（同为 QuickJS 引擎）在 Worker 内执行插件 code，
+ * host 用真正的 JS 函数同步注入——不再是 iframe + postMessage 模拟层。
+ *
+ * 为什么必须在 Worker：插件的 host.fetch 是同步阻塞契约（直接读 resp.status/text），
+ * 浏览器主线程禁止同步 XHR；Worker 内同步 XHR 可用，满足契约。
+ */
+import { getQuickJS, type QuickJSContext, type QuickJSWASMModule } from "quickjs-emscripten";
+import { runCrypto, sha256Hex, md5Hex, randomBytes, base64Encode, base64Decode } from "./source-crypto-core";
+
+type InitMsg = {
+  type: "init";
+  code: string;
+  info: Record<string, unknown>;
+  origins: string[];
+  storage: Record<string, string>;
+};
+type InvokeMsg = { type: "invoke"; id: number; method: string; args: Record<string, unknown> };
+type StorageMsg = { type: "storage"; op: "set" | "remove"; key: string; value?: string };
+type Msg = InitMsg | InvokeMsg | StorageMsg;
+
+let wasm: QuickJSWASMModule | null = null;
+let ctx: QuickJSContext | null = null;
+let moduleHandle: ReturnType<QuickJSContext["newObject"]> | null = null;
+let methodNames: string[] = [];
+const memStore = new Map<string, string>();
+let origins: string[] = [];
+
+/** Worker 内同步 XHR：打同源网关（SSRF 白名单 / Cookie 由 Worker 侧负责）。 */
+function syncFetch(req: Record<string, any>): Record<string, unknown> {
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/hg/source/fetch", false);
+  xhr.setRequestHeader("Content-Type", "application/json");
+  try {
+    xhr.send(JSON.stringify({
+      url: req.url,
+      method: req.method,
+      headers: req.headers,
+      body: req.body,
+      timeoutMs: req.timeoutMs,
+      origins,
+    }));
+  } catch (err) {
+    return { ok: false, status: 0, text: "", headers: {}, error: String(err) };
+  }
+  let data: Record<string, any> = {};
+  try { data = JSON.parse(xhr.responseText || "{}"); } catch { /* 忽略 */ }
+  return {
+    ok: typeof data.ok === "boolean" ? data.ok : xhr.status >= 200 && xhr.status < 300,
+    status: typeof data.status === "number" ? data.status : xhr.status,
+    // 补齐 SDK HostFetchResponse 字段：H5 网关不管理 Cookie，留空但保持形状完整
+    url: typeof data.url === "string" ? data.url : String(req.url ?? ""),
+    cookies: data.cookies && typeof data.cookies === "object" ? data.cookies : {},
+    cookieHeader: typeof data.cookieHeader === "string" ? data.cookieHeader : "",
+    text: typeof data.text === "string" ? data.text : (xhr.responseText || ""),
+    headers: data.headers || {},
+    ...(data.error ? { error: String(data.error) } : {}),
+  };
+}
+
+/** 简易 HTML 查询 shim（Worker 无 DOMParser）。支持 #id / .class / tag / [attr] 选取，返回 text/html/attrs。 */
+function htmlQuery(html: string, selector: string): Array<Record<string, string>> {
+  const src = String(html ?? "");
+  const sel = String(selector ?? "").trim();
+  const out: Array<Record<string, string>> = [];
+  try {
+    let re: RegExp;
+    if (sel.startsWith("#")) re = new RegExp(`<([a-z0-9]+)\\b[^>]*\\bid=["']${sel.slice(1)}["'][^>]*>([\\s\\S]*?)<\\/\\1>`, "ig");
+    else if (sel.startsWith(".")) re = new RegExp(`<([a-z0-9]+)\\b[^>]*\\bclass=["'][^"']*\\b${sel.slice(1)}\\b[^"']*["'][^>]*>([\\s\\S]*?)<\\/\\1>`, "ig");
+    else re = new RegExp(`<(${sel || "[a-z0-9]+"})\\b[^>]*>([\\s\\S]*?)<\\/\\1>`, "ig");
+    let m: RegExpExecArray | null;
+    let guard = 0;
+    while ((m = re.exec(src)) !== null && guard++ < 200) {
+      const openTag = m[0].slice(0, m[0].indexOf(">") + 1);
+      const attrs: Record<string, string> = {};
+      const ar = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(["'])(.*?)\2/g;
+      let am: RegExpExecArray | null;
+      while ((am = ar.exec(openTag)) !== null) attrs[am[1]] = am[3];
+      out.push({
+        text: (m[2] || "").replace(/<[^>]*>/g, "").trim(),
+        html: m[2] || "",
+        href: attrs.href || "",
+        src: attrs.src || "",
+        attrs: JSON.stringify(attrs),
+      });
+    }
+  } catch { /* 查询失败返回空 */ }
+  return out;
+}
+
+/** 把 JS 值同步写入 QuickJS context（递归，支持对象/数组/基本类型）。 */
+function toHandle(c: QuickJSContext, value: unknown): ReturnType<QuickJSContext["newObject"]> {
+  if (value === null || value === undefined) return c.null;
+  if (typeof value === "boolean") return value ? c.true : c.false;
+  if (typeof value === "number") return c.newNumber(value);
+  if (typeof value === "string") return c.newString(value);
+  if (Array.isArray(value)) {
+    const arr = c.newArray();
+    value.forEach((v, i) => {
+      const h = toHandle(c, v);
+      c.setProp(arr, i, h);
+      h.dispose();
+    });
+    return arr;
+  }
+  const obj = c.newObject();
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const h = toHandle(c, v);
+    c.setProp(obj, k, h);
+    h.dispose();
+  }
+  return obj;
+}
+
+/** 把 QuickJS 值读成 JS 值（递归）。 */
+function fromHandle(c: QuickJSContext, h: any): unknown {
+  const t = c.typeof(h);
+  if (t === "string") return c.getString(h);
+  if (t === "number") return c.getNumber(h);
+  if (t === "boolean") return c.dump(h) as boolean;
+  if (t === "undefined" || t === "null") return null;
+  if (t === "object" || t === "array") {
+    const parsed = c.dump(h);
+    return parsed;
+  }
+  return c.dump(h);
+}
+
+function injectHost(c: QuickJSContext, info: Record<string, unknown>): void {
+  const host = c.newObject();
+
+  // host.info（含 baseUrl / origins / publishOrigins）
+  const infoH = toHandle(c, info);
+  c.setProp(host, "info", infoH);
+  infoH.dispose();
+
+  // host.auth：H5 无上游账号系统，token 恒为 null（SDK 契约要求字段存在）
+  const auth = c.newObject();
+  c.setProp(auth, "token", c.null);
+  c.setProp(host, "auth", auth);
+
+  // fetch / fetchAsync：同步网关调用，返回带 status/ok/text/headers 的对象
+  const fetchFn = c.newFunction("fetch", (argH: any) => {
+    const req = fromHandle(c, argH) as Record<string, any>;
+    const resp = syncFetch(req);
+    const h = toHandle(c, resp);
+    return h;
+  });
+  c.setProp(host, "fetch", fetchFn);
+  const fetchAsyncFn = c.newFunction("fetchAsync", (argH: any) => {
+    const req = fromHandle(c, argH) as Record<string, any>;
+    const resp = syncFetch(req);
+    return toHandle(c, resp);
+  });
+  c.setProp(host, "fetchAsync", fetchAsyncFn);
+
+  // browserFetch：H5 无真实浏览器自动化能力，明确报错
+  const browserFetchFn = c.newFunction("browserFetch", () => {
+    throw new Error("H5 运行时不支持 browserFetch（需要真实浏览器过检），请换用 HTTP 模式源");
+  });
+  c.setProp(host, "browserFetch", browserFetchFn);
+
+  // htmlQuery：同步正则 shim
+  const htmlQueryFn = c.newFunction("htmlQuery", (htmlH: any, selH: any) => {
+    const nodes = htmlQuery(c.getString(htmlH), c.getString(selH));
+    return toHandle(c, nodes);
+  });
+  c.setProp(host, "htmlQuery", htmlQueryFn);
+
+  // crypto：纯 JS 同步计算（noble），对齐上游 runtime.rs 契约
+  const crypto = c.newObject();
+  const defSync = (name: string, fn: (...args: any[]) => unknown) => {
+    const f = c.newFunction(name, (...argsH: any[]) => {
+      const args = argsH.map((h) => fromHandle(c, h));
+      const result = fn(...args);
+      return toHandle(c, result);
+    });
+    c.setProp(crypto, name, f);
+  };
+  defSync("sha256Hex", (s) => sha256Hex(String(s ?? "")));
+  defSync("md5Hex", (s) => md5Hex(String(s ?? "")));
+  defSync("sha1Hex", (s) => sha256Hex(String(s ?? "")));
+  defSync("randomBytes", (n) => randomBytes(Number(n) || 16));
+  defSync("base64Encode", (s) => base64Encode(String(s ?? "")));
+  // SDK 契约（sdk/source-plugin/v1/index.d.ts）：base64Decode 直接返回解码后的 UTF-8 字符串。
+  // 旧 iframe 沙箱也是取 .text 后回传；这里必须一致，否则黄果源 JSON.parse(dec.plaintextUtf8)
+  // 之后的 host.crypto.base64Decode(inner.body) 会拿到对象，整条播放链崩溃。
+  defSync("base64Decode", (s) => base64Decode(String(s ?? "")));
+  defSync("ecdhP256Create", () => runCrypto({ op: "ecdhP256Create" }));
+  // ecdhP256Derive 返回 string[]（不是 {keysB64}）。runCrypto 内部用 {keysB64} 传递，
+  // 与 worker HTTP 端点保持一致；注入插件时必须拆包成数组，黄果源用
+  // const [reqKey, resKey] = host.crypto.ecdhP256Derive(...) 解构。
+  defSync("ecdhP256Derive", (handle, peerPubB64Url, saltB64Url, infos) => {
+    const out = runCrypto({ op: "ecdhP256Derive", handle, peerPubB64Url, saltB64Url, infos });
+    return (out as { keysB64: string[] }).keysB64;
+  });
+  defSync("aes256GcmEncrypt", (opts) => runCrypto({ ...(opts as object), op: "aes256GcmEncrypt" }));
+  defSync("aes256GcmDecrypt", (opts) => runCrypto({ ...(opts as object), op: "aes256GcmDecrypt" }));
+  c.setProp(host, "crypto", crypto);
+
+  // storage：Worker 内存 Map 同步命中，变更 postMessage 给主线程持久化
+  const storage = c.newObject();
+  const getFn = c.newFunction("get", (kH: any) => {
+    const k = c.getString(kH);
+    return memStore.has(k) ? c.newString(memStore.get(k)!) : c.null;
+  });
+  const setFn = c.newFunction("set", (kH: any, vH: any) => {
+    const k = c.getString(kH);
+    const v = c.typeof(vH) === "string" ? c.getString(vH) : String(c.dump(vH));
+    memStore.set(k, v);
+    self.postMessage({ type: "storage", op: "set", key: k, value: v });
+    return c.undefined;
+  });
+  const removeFn = c.newFunction("remove", (kH: any) => {
+    const k = c.getString(kH);
+    memStore.delete(k);
+    self.postMessage({ type: "storage", op: "remove", key: k });
+    return c.undefined;
+  });
+  c.setProp(storage, "get", getFn);
+  c.setProp(storage, "set", setFn);
+  c.setProp(storage, "remove", removeFn);
+  c.setProp(host, "storage", storage);
+
+  c.setProp(c.global, "host", host);
+}
+
+async function initPlugin(msg: InitMsg): Promise<void> {
+  if (!wasm) wasm = await getQuickJS();
+  if (ctx) {
+    ctx.dispose();
+    ctx = null;
+  }
+  ctx = wasm.newContext();
+  const c = ctx;
+  origins = Array.isArray(msg.origins) ? msg.origins.map(String) : [];
+  memStore.clear();
+  for (const [k, v] of Object.entries(msg.storage || {})) memStore.set(k, String(v));
+
+  injectHost(c, msg.info);
+
+  const moduleObj = c.newObject();
+  const exportsObj = c.newObject();
+  c.setProp(moduleObj, "exports", exportsObj);
+  c.setProp(c.global, "module", moduleObj);
+  c.setProp(c.global, "exports", exportsObj);
+  // 常见全局 shim
+  const noop = c.newFunction("setTimeout", () => c.newNumber(0));
+  c.setProp(c.global, "setTimeout", noop);
+  const clearNoop = c.newFunction("clearTimeout", () => c.undefined);
+  c.setProp(c.global, "clearTimeout", clearNoop);
+  const consoleObj = c.newObject();
+  const logFn = c.newFunction("log", (...args: any[]) => {
+    // eslint-disable-next-line no-console
+    console.log("[source]", ...args.map((h) => c.dump(h)));
+    return c.undefined;
+  });
+  c.setProp(consoleObj, "log", logFn);
+  c.setProp(c.global, "console", consoleObj);
+
+  const result = c.evalCode(msg.code, "source.js");
+  if (result.error) {
+    const err = c.dump(result.error);
+    result.error.dispose();
+    throw new Error(`插件加载失败: ${JSON.stringify(err)}`);
+  }
+  result.value.dispose();
+
+  moduleHandle = moduleObj;
+  const finalExports = c.getProp(moduleObj, "exports");
+  const dumped = c.dump(finalExports) as unknown;
+  methodNames = dumped && typeof dumped === "object" ? Object.keys(dumped as Record<string, unknown>) : [];
+  finalExports.dispose();
+  self.postMessage({ type: "ready", methods: methodNames });
+}
+
+function invokePlugin(msg: InvokeMsg): void {
+  if (!ctx || !moduleHandle) {
+    self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: "插件运行时未初始化" });
+    return;
+  }
+  const c = ctx;
+  try {
+    const exportsObj = c.getProp(moduleHandle, "exports");
+    const fn = c.getProp(exportsObj, msg.method);
+    if (c.typeof(fn) !== "function") {
+      fn.dispose();
+      exportsObj.dispose();
+      self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: `__SOURCE_METHOD_NOT_FOUND__:${msg.method}` });
+      return;
+    }
+    const argH = toHandle(c, msg.args || {});
+    const result = c.callFunction(fn, c.undefined, argH);
+    argH.dispose();
+    fn.dispose();
+    exportsObj.dispose();
+    if (result.error) {
+      const err = c.dump(result.error);
+      result.error.dispose();
+      self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: JSON.stringify(err) });
+      return;
+    }
+    const value = fromHandle(c, result.value);
+    result.value.dispose();
+    self.postMessage({ type: "invokeResult", id: msg.id, ok: true, value });
+  } catch (err) {
+    self.postMessage({ type: "invokeResult", id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+self.onmessage = (e: MessageEvent<Msg>) => {
+  const msg = e.data;
+  if (msg.type === "init") {
+    initPlugin(msg).catch((err) => {
+      self.postMessage({ type: "ready", ok: false, error: err instanceof Error ? err.message : String(err) });
+    });
+    return;
+  }
+  if (msg.type === "invoke") {
+    invokePlugin(msg);
+    return;
+  }
+  if (msg.type === "storage") {
+    if (msg.op === "set") memStore.set(msg.key, String(msg.value ?? ""));
+    else if (msg.op === "remove") memStore.delete(msg.key);
+    return;
+  }
+};

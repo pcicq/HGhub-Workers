@@ -21,6 +21,11 @@ export default defineConfig({
     },
   },
   clearScreen: false,
+  // 源插件运行时在 Web Worker 内跑 QuickJS WASM + noble，需要 ESM code-splitting，
+  // Vite 默认的 iife worker 格式不支持，改为 es。
+  worker: {
+    format: "es",
+  },
   // 版本号只维护 package.json（CI 会按 tag 改写它），界面里的版本由这里注入，避免写死后漂移
   define: {
     __APP_VERSION__: JSON.stringify(version),

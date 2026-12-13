@@ -54,7 +54,7 @@ export const LOCAL_COMMANDS: Record<string, (args: Record<string, unknown>) => u
   "i18n_read_pack": () => { throw "H5 渠道不支持社区语言包（仅内置简体/繁体/英文）"; },
   "i18n_download_pack": () => { throw "H5 渠道不支持下载社区语言包"; },
   "i18n_remove_pack": () => { throw "H5 渠道不支持社区语言包管理"; },
-  // 视频源插件体系：浏览器端 iframe 沙箱 + localStorage 存储，真实可用
+  // 视频源插件体系：Web Worker 内 QuickJS WASM 运行时 + localStorage 存储，真实可用
   "source_state": (a) => sourceCommands.source_state(a),
   "source_import": (a) => sourceCommands.source_import(a),
   "source_resolve_import": (a) => sourceCommands.source_resolve_import(a),
@@ -71,14 +71,15 @@ export const LOCAL_COMMANDS: Record<string, (args: Record<string, unknown>) => u
   "source_take_deep_link": (a) => sourceCommands.source_take_deep_link(a),
   "source_lan_push_status": (a) => sourceCommands.source_lan_push_status(a),
   // 以下为桌面专属能力：H5 沙箱无对应宿主，明确抛错，前端均有 catch。
-  "source_preview_import": () => { throw "H5 渠道请用「导入」直接安装，不支持分步预览"; },
-  "source_commit_preview": () => { throw "H5 渠道不支持分步预览提交"; },
-  "source_discard_preview": () => { throw "H5 渠道不支持分步预览"; },
-  "source_resolve_file_import": () => { throw "H5 渠道请用导入链接，不支持本地文件导入"; },
+  "source_preview_import": (a) => sourceCommands.source_preview_import(a),
+  "source_commit_preview": (a) => sourceCommands.source_commit_preview(a),
+  "source_discard_preview": (a) => sourceCommands.source_discard_preview(a),
+  "source_import_subscription": (a) => sourceCommands.source_import_subscription(a),
+  "source_probe_subscription": (a) => sourceCommands.source_probe_subscription(a),
+  // 本地文件导入：浏览器 File API 在主线程，H5 改为直接用粘贴/链接导入（见 SourceImportPrompt 的文件分支回退）
+  "source_resolve_file_import": () => { throw "H5 渠道请用粘贴或导入链接，不支持本地文件导入"; },
   "source_ack_file_import": () => { throw "H5 渠道不支持本地文件导入"; },
   "source_peek_file_import": () => { throw "H5 渠道不支持本地文件导入"; },
-  "source_import_subscription": () => { throw "H5 渠道暂不支持订阅批量导入，请逐个使用一键导入链接"; },
-  "source_probe_subscription": () => { throw "H5 渠道暂不支持订阅探测"; },
   "source_import_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },
   "source_clear_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },
   "source_clear_all_cookies": () => { throw "H5 渠道不支持视频源 Cookie 管理"; },

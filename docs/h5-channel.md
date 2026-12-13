@@ -15,7 +15,7 @@
        → /hg/health                         能力探针（前端启动前校验 channel/api 标记）
        → /hg/source?url=                    源广场源包 JSON 同源中转（只放行 hub.zxsos.codes/s/*.json，≤256KB）
        → /hg/source/fetch  POST             插件 fetchAsync 代理（按源包 origins 白名单 + SSRF 防护，透传 x-hg-* 响应头）
-       → /hg/source/crypto POST             插件 host.crypto 同步计算（ECDH P-256 / HKDF / AES-256-GCM，私钥不出 Worker）
+       → /hg/source/crypto POST             旧链路兼容端点（新插件运行时已在浏览器 Worker 内直接同步计算，不再走此端点）
        → /huangguo-default.json             内置默认源静态副本（Worker 出口被源广场 403 时仍可自动订阅）
 ```
 
@@ -36,8 +36,10 @@
 | `workers/src/source-crypto.ts` | 对齐上游 `crypto.rs` 的宿主加密：noble 纯 JS 同步实现 ECDH P-256 / HKDF-SHA256 / AES-256-GCM / Base64，一次性 handle，私钥只留 Worker |
 | `workers/src/platform.ts` | `PlatformAdapter` / `createEnv()`，把平台差异收敛为配置读取与静态资源获取 |
 | `src/h5/source-store.ts` | 浏览器端源包存储（localStorage）：安装列表、激活 id、包结构校验 |
-| `src/h5/source-sandbox.ts` | 插件 iframe 沙箱（`allow-scripts allow-same-origin`）+ postMessage RPC；同步 SHA-256、同步 storage 内存快照、同步 XHR fetch（加密协议源） |
-| `src/h5/source-commands.ts` | `source_*` 命令实现：一键导入 / 预演 / 激活 / 测试 / 业务层插件调用；首次启动从内置副本自动订阅默认源 |
+| `src/h5/source-sandbox.ts` | 主线程侧运行时包装器：创建/销毁 Web Worker，注入 `host.info`/storage 快照，把 `invoke(method,args)` 转成 postMessage 并把结果分发回 Promise |
+| `src/h5/source-worker.ts` | 插件运行时：Worker 内 QuickJS WASM（`quickjs-emscripten`）执行源包 `code`，同步注入 `host.info`/`auth`/`fetch`/`fetchAsync`/`browserFetch`/`htmlQuery`/`crypto`/`storage`；同步 fetch 用 Worker 内同步 XHR 打 `/hg/source/fetch` |
+| `src/h5/source-crypto-core.ts` | 浏览器侧同步 crypto 内核（noble）：SHA-256、Base64、ECDH P-256 + HKDF-SHA256、AES-256-GCM；私钥只在 Worker 模块内存，`ecdhP256Derive` 返回的 `keysB64` 由运行时拆成 SDK 约定的 `string[]` |
+| `src/h5/source-commands.ts` | `source_*` 命令实现：一键导入 / 分步预览三步 / 订阅批量导入与探测 / 激活 / 测试 / 业务层插件调用；首次启动从内置副本自动订阅默认源 |
 | `public/huangguo-default.json` | 黄果短剧源包静态副本（`schemaVersion`/`manifest`/`code`/`updateUrls`），默认订阅从同源读取，绕开源广场 403；`capabilities.lines: true` 且提供 `discoverMirrors` |
 | `public/hongguo-redfruit-default.json` | 红果短剧源包静态副本（保留供手动切换；`capabilities.lines: false`，无源线路） |
 | `workers/tsconfig.json` | Worker 独立类型检查（不引入 CF 类型依赖） |
@@ -119,7 +121,7 @@ corepack pnpm h5:deploy
 | 严格安全模式 | 固定开启 | 服务端强制，不提供关闭入口 |
 | 网络诊断 / 播放诊断日志落盘 / 清理缓存 | 降级为空操作 | 浏览器无应用数据目录；缓存由 TTL 控制 |
 | 桌面标题栏 / 窗口缩放 / 屏幕方向 / 退出应用 | 不适用 | 使用无壳网页布局 |
-| 第三方视频源（源广场一键导入） | 支持 | 首次启动自动订阅默认源（`com.hghubx.huangguo`）：从项目内置 `/huangguo-default.json` 同源读取，**不依赖源广场**——Worker 出口访问源广场曾返回 `403 REGION_UNAVAILABLE`，改为静态副本后首启订阅不再受此影响；黄果源提供 `discoverMirrors`，线路来自 `publishOrigins`（GitLab README）的当前可用镜像，配合 `host.info.baseUrl` 跟随当前线路绕开主域名 307；旧红果源保留静态副本供手动切换；旧默认源用户会自动迁移；已装旧默认源的用户会自动替换，用户自己装的源不被覆盖；成功后持久化标记，不再反复导入。也支持 `hghubx://import?url=...` 或网页 `?import=` / `?hghubx=` deep link；源包在浏览器 iframe 沙箱执行，网络经 Worker 按 `manifest.network.origins` 白名单代理，并透传 `x-hg-public-json` 等响应头供源判断公开/加密通道；加密通道由 `/hg/source/crypto` 提供与上游 SDK 一致的 `host.crypto`（ECDH/HKDF/AES-GCM），已按标准实现端到端验证；活跃源存在时 `api_feed`/`api_search`/`api_video`/`api_play` 等内容与播放命令按上游 `source_call` 映射路由到插件（H5 此前漏了这一层，导致装了源仍走固定线路），插件未实现的方法回退 Worker；账号/互动类命令仍走 Worker 的既有身份绑定实现；纯 `browserFetch`（浏览器过检）模式源不支持，需换 HTTP 模式源 |
+| 第三方视频源（源广场一键导入） | 支持 | 首次启动自动订阅默认源（`com.hghubx.huangguo`）：从项目内置 `/huangguo-default.json` 同源读取，**不依赖源广场**——Worker 出口访问源广场曾返回 `403 REGION_UNAVAILABLE`，改为静态副本后首启订阅不再受此影响；黄果源提供 `discoverMirrors`，线路来自 `publishOrigins`（GitLab README）的当前可用镜像，配合 `host.info.baseUrl` 跟随当前线路绕开主域名 307；旧红果源保留静态副本供手动切换；旧默认源用户会自动迁移；已装旧默认源的用户会自动替换，用户自己装的源不被覆盖；成功后持久化标记，不再反复导入。也支持 `hghubx://import?url=...` 或网页 `?import=` / `?hghubx=` deep link；源包在 Web Worker 内的 QuickJS WASM 运行时执行（对齐上游 Rust + rquickjs 执行模型，**已移除 iframe 沙箱**），网络经 Worker 按 `manifest.network.origins` 白名单代理，并透传 `x-hg-public-json` 等响应头供源判断公开/加密通道；`host.crypto`（ECDH/HKDF/AES-GCM）对齐上游 `sdk/source-plugin/v1/index.d.ts`，在 Worker 内同步计算，已用真实浏览器验证 `ecdhP256Derive` 返回 `string[]`、`base64Decode` 返回字符串、AES-GCM 双向加解密及 `home()` 调用链；活跃源存在时 `api_feed`/`api_search`/`api_video`/`api_play` 等内容与播放命令按上游 `source_call` 映射路由到插件（H5 此前漏了这一层，导致装了源仍走固定线路），插件未实现的方法回退 Worker；账号/互动类命令仍走 Worker 的既有身份绑定实现；纯 `browserFetch`（浏览器过检）模式源不支持，需换 HTTP 模式源 |
 | 源广场 18+ 内容 | 可见 | 源广场含成人内容源，导入后正常展示；仅限个人学习自用，禁止传播（见顶部警示） |
 
 ## 媒体链路：与桌面端 `media.rs` 的对照
@@ -145,7 +147,7 @@ corepack pnpm h5:deploy
 ## 风险
 
 - **【高风险】合规**：见顶部警示。公开、无口令、商业或面向中国大陆提供传播服务都超出本仓库允许范围。若无法确保，请不要部署，或改用本机 `wrangler dev` 自用。
-- **【高风险】第三方源与 18+ 内容**：源广场源包由第三方作者提供，代码在浏览器 iframe 沙箱执行。**默认黄果源为加密协议源，`host.fetch` 是同步阻塞契约，浏览器只能用同源同步 XHR 实现，故沙箱放宽为 `allow-scripts allow-same-origin`——插件代码可访问页面 DOM、Cookie 与同源 localStorage，隔离边界基本失效**，这是为兼容性主动接受的安全代价（用户已确认）。网络仍按源包 `manifest.network.origins` + `publishOrigins` 白名单 + `parseTarget` SSRF 防护 + 2MB 响应上限经 Worker 代理；`/hg/source/fetch` 透传 `content-type` / `x-hg-*` / `etag` / `last-modified` / `cache-control`，供源用 `x-hg-public-json` 判断走公开 JSON 还是加密握手。加密握手所需的 `ecdhP256Create` / `ecdhP256Derive` / `aes256GcmEncrypt` / `aes256GcmDecrypt` / `base64Decode` 由 `/hg/source/crypto` 在 Worker 内用 noble 纯 JS 同步计算——私钥只存 Worker 内存、handle 一次性消费，不回传浏览器；但该端点可被同源访问者用作加解密计算服务，且放宽沙箱后插件可读页面数据，务必不要公开无口令部署。源广场含成人内容源，导入后正常展示——仅限个人学习自用，禁止在中国大陆下载、复制、分享、传播，禁止商业用途。
+- **【高风险】第三方源与 18+ 内容**：源广场源包由第三方作者提供，代码在 **Web Worker + QuickJS WASM** 内执行（已移除 iframe）。Worker 没有 DOM 与页面 Cookie，比旧 iframe（`allow-scripts allow-same-origin`，插件可读写页面数据）隔离更强；但插件仍可调用同源 `/hg/source/fetch` 与 `/hg/source/crypto`，并读写自己前缀下的 localStorage，`browserFetch` 明确抛错。网络按源包 `manifest.network.origins` + `publishOrigins` 白名单 + `parseTarget` SSRF 防护 + 2MB 响应上限经 Worker 代理；`/hg/source/fetch` 透传 `content-type` / `x-hg-*` / `etag` / `last-modified` / `cache-control`，供源用 `x-hg-public-json` 判断走公开 JSON 还是加密握手。`host.crypto` 的 `ecdhP256Create` / `ecdhP256Derive` / `aes256GcmEncrypt` / `aes256GcmDecrypt` / `base64Decode` 在 Worker 内用 noble 纯 JS 同步计算——私钥只存 Worker 内存、handle 一次性消费，不回传；`/hg/source/crypto` 仅作旧链路兼容保留。务必不要公开无口令部署。源广场含成人内容源，导入后正常展示——仅限个人学习自用，禁止在中国大陆下载、复制、分享、传播，禁止商业用途。
 - **【高风险】上游压力与费用**：所有 API、封面、m3u8、分片都经 Worker 转发，产生 Workers 请求数与带宽成本，也受运行时 CPU/内存/子请求限制。README「不要给上游增加压力」「不要改小或关掉缓存」在这里同样适用；`/img` 走边缘 Cache API，`/seg` 给浏览器 `public, max-age=3600` 由浏览器复用（流式分片不进 Cache API，原因见上一节），`/hls` 保持 `no-store`（与 Tauri 侧一致）。
 - **【中风险】共享口令**：`H5_ACCESS_KEY` 是单口令，不是按用户身份鉴权；任何拿到口令的人都能访问。Cookie 有效期 30 天，轮换密钥即可全部失效。公开部署建议叠加 Cloudflare Access / WAF 来源 IP 限制。
 - **【中风险】媒体目标只拦私网**：`/hg/seg` 允许任意公网 HTTP(S) 目标（已拦本机、内网、保留地址、内部协议主机名，且逐跳校验重定向）。若站点可公开访问，可能被当作通用代理，建议加来源限制。
@@ -165,7 +167,7 @@ corepack pnpm h5:deploy
 | 播放黑屏 | 看 `/hg/hls` 是否为 m3u8、URI 是否全部改写到 `/hg/seg`；再看分片是否 200/206 |
 | 登录后刷新掉登录 | `hg_session` Cookie 被拦截（无痕模式/第三方 Cookie 策略） |
 | 首次进入仍停在源引导页 | 默认源自动订阅失败：打开 Console 看是否有 `内置默认源包结构不合法` 或 `HTTP 4xx`；确认 `/huangguo-default.json` 可访问且包结构为 `{schemaVersion,manifest,code,updateUrls}`。该文件随 `dist/` 一起部署，不经过 Worker 出口，正常不会再出现源广场 403 |
-| 默认源装上了但内容为空 | 看 `/hg/source/fetch` 响应是否含 `x-hg-public-json`。走加密握手时检查 `/hg/source/crypto`：正常返回 `{ok:true,result:{...}}`，错误返回 `{error:"SRC_RUNTIME: ..."}`；`invalid or consumed ECDH handle` 表示 Worker isolate 被回收，插件重试会重新建会话。`host.crypto` 已对齐上游 SDK 契约（位置参数 / `.keysB64` 数组 / `.plaintextUtf8`），并已用标准 ECDH + HKDF 验证派生与双向加解密 |
+| 默认源装上了但内容为空 | 看 `/hg/source/fetch` 响应是否含 `x-hg-public-json`。新运行时在 Worker 内直接算 crypto，不再经过 `/hg/source/crypto`；Console 若出现 `插件加载失败` / `插件调用 xxx 超时`，先确认 Worker chunk（`/assets/source-worker-*.js`）与其拆分 chunk 全部 200、WASM 可加载。`host.crypto` 已对齐上游 SDK 契约：`ecdhP256Derive` 返回 `string[]`（非 `{keysB64}`）、`base64Decode` 返回字符串、`aes256GcmDecrypt` 返回 `{plaintextUtf8}`，已用真实浏览器验证 `home()` 调用链 |
 | 装了源但首页仍 503 | 确认前端是最新版：活跃源存在时 `api_feed` 应被 `src/transport.ts` 路由到插件 `home()`，Network 里不应再出现 `/hg/rpc` 的 `api_feed` 请求；若仍出现，说明浏览器缓存了旧前端，强刷或清缓存。也可用 Console 跑 `Object.keys(localStorage).filter(k=>k.startsWith("hghub_h5_"))` 看 `hghub_h5_default_source_v4` 是否为 `done`、`hghub_h5_active_source_v1` 是否为 `com.hghubx.huangguo` |
 | 线路面板仍显示固定 4 条而非源线路 | 确认已部署含源线路解析的版本：`line_mirrors` 应被 `src/transport.ts` 拦截并调用活跃源 `discoverMirrors`，Network 里不应出现 `/hg/rpc` 的 `line_mirrors`；若仍出现，说明未装源或源未实现该能力。黄果源实测返回 3 条（h03iyi/ssppu/gtkq），固定线路里的 afy3/yya4 已失效 |
 | 切线路后仍 307 | Network 看 `/hg/source/fetch` 的 `url` 是否为当前线路域名；旧版沙箱 `baseUrl` 固定用 `origins[0]`（主域名）会导致插件始终打主域名，需升级到 `host.info.baseUrl` 跟随当前线路的版本 |

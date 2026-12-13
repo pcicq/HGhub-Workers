@@ -71,6 +71,63 @@ function snapshot() {
   };
 }
 
+/** 分步导入暂存表：previewId -> 解析好的源包数组（浏览器内同步解析，无需 Worker 分步） */
+const stagedPreviews = new Map<string, H5SourcePackage[]>();
+let previewSeq = 0;
+
+function packageToPreviewItem(pkg: H5SourcePackage) {
+  const m = pkg.manifest as Record<string, any>;
+  const installed = sourceStore.get(String(m.id));
+  const installedVersion = installed ? String((installed.manifest as any).version || "") : null;
+  const cmp = compareVersion(String(m.version || "1.0.0"), installedVersion || "");
+  return {
+    id: String(m.id),
+    name: String(m.name || m.id),
+    version: String(m.version || "1.0.0"),
+    description: String(m.description || ""),
+    author: String(m.author || ""),
+    origins: Array.isArray(m.network?.origins) ? m.network.origins.map(String) : [],
+    networkMode: m.network?.mode === "browser" ? "browser" : "http",
+    capabilities: m.capabilities ?? {},
+    signature: m.signature ?? { status: "self_signed", keyId: "", fingerprint: "" },
+    codeBytes: pkg.code.length,
+    hasUpdateUrls: Array.isArray(pkg.updateUrls) && pkg.updateUrls.length > 0,
+    installStatus: !installed ? "new" : cmp > 0 ? "upgrade" : cmp < 0 ? "downgrade" : "same",
+    installedVersion: installedVersion || null,
+    installedActive: sourceStore.getActiveId() === String(m.id),
+  };
+}
+
+function compareVersion(a: string, b: string): number {
+  const pa = a.split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(/[.+-]/).map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+/** 解析导入输入为源包数组：单个包 / 订阅 JSON 数组 / hghubx 链接 */
+async function resolveInputPackages(input: string): Promise<H5SourcePackage[]> {
+  if (/^https?:\/\//i.test(input) || /^hghubx/i.test(input)) {
+    return [await fetchPackage(input)];
+  }
+  let value: unknown;
+  try { value = JSON.parse(input); } catch { throw new Error("导入内容不是合法 JSON"); }
+  // 数组 = 订阅批量；单个包 = 普通导入
+  const list = Array.isArray(value) ? value : [value];
+  const out: H5SourcePackage[] = [];
+  for (const v of list) {
+    const pkg = v && typeof v === "object" && validatePackage(v)
+      ? { ...(v as H5SourcePackage), importedAt: Date.now() }
+      : null;
+    if (pkg) out.push(pkg);
+  }
+  if (!out.length) throw new Error("不是合法的 HGhubX 视频源包");
+  return out;
+}
+
 /** 首次启动默认订阅的源。内置同源副本，避免 Worker 出口被源广场 403 时订阅失败。 */
 // 用户指定的黄果源提供 discoverMirrors，能从 publishOrigins（gitlab README）解析出当前可用线路；
 // 旧版固定 4 条线路里的 afy3/yya4 已失效。主域名 huangguoai.com 的 307 由 baseUrl 跟随当前镜像线路绕开。
@@ -178,6 +235,112 @@ export const sourceCommands: Record<string, (args: Record<string, any>) => Promi
     const stored = sourceStore.get(String(pkg.manifest.id));
     if (!stored) throw new Error("源包写入失败");
     return { kind: "imported", summary: toInstalledSummary(stored) };
+  },
+
+  /** 分步预览：解析输入并暂存，返回 single/bundle 预览（订阅另由 probe 流程处理） */
+  async source_preview_import(args) {
+    const input = typeof args.input === "string" ? args.input : "";
+    const pkgs = await resolveInputPackages(input);
+    if (!pkgs.length) throw new Error("没有可导入的源");
+    const previewId = `h5prev-${++previewSeq}-${Date.now()}`;
+    stagedPreviews.set(previewId, pkgs);
+    const items = pkgs.map(packageToPreviewItem);
+    if (items.length === 1) {
+      return { kind: "single", previewId, sourceHost: null, item: items[0] };
+    }
+    return { kind: "bundle", previewId, sourceHost: null, items, invalid: [] };
+  },
+
+  /** 确认分步导入：把暂选的包真正写入存储 */
+  async source_commit_preview(args) {
+    const previewId = String(args.previewId ?? "");
+    const pkgs = stagedPreviews.get(previewId);
+    if (!pkgs) throw new Error("预览已过期，请重新导入");
+    const selected = Array.isArray(args.selectedIds) && args.selectedIds.length
+      ? new Set(args.selectedIds.map(String))
+      : null;
+    const chosen = selected ? pkgs.filter((p) => selected.has(String(p.manifest.id))) : pkgs;
+    stagedPreviews.delete(previewId);
+    const imported: unknown[] = [];
+    const failed: unknown[] = [];
+    for (const pkg of chosen) {
+      try {
+        sourceStore.add(pkg);
+        imported.push(toInstalledSummary(sourceStore.get(String(pkg.manifest.id))!));
+      } catch (err) {
+        failed.push({ id: String(pkg.manifest.id), name: String(pkg.manifest.name || ""), error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (args.activate !== false && imported.length) {
+      sourceStore.setActiveId(String((imported[0] as any).id));
+    }
+    // 单包且无失败时按 single 形状返回，兼容 handleResolveOutcome
+    if (chosen.length === 1 && !failed.length) {
+      const item = imported[0] as any;
+      return { kind: "imported", summary: { ...item, active: true } };
+    }
+    return { kind: "bundleImported", imported, failed, activeSourceId: sourceStore.getActiveId() };
+  },
+
+  async source_discard_preview(args) {
+    stagedPreviews.delete(String(args.previewId ?? ""));
+    return null;
+  },
+
+  /** 订阅批量导入：把订阅站点列表逐个解析为 hghubx 链接并导入 */
+  async source_import_subscription(args) {
+    const items = Array.isArray(args.items) ? args.items : [];
+    const imported: unknown[] = [];
+    const failed: unknown[] = [];
+    for (const raw of items as Array<Record<string, any>>) {
+      const name = String(raw.name || raw.id || "未命名");
+      try {
+        const api = String(raw.api || "");
+        // 订阅站点给的是 api 根地址，构造标准 hub 导入链接交给网关解析
+        const importUrl = /^https?:\/\//i.test(api)
+          ? `hghubx://import?url=${encodeURIComponent(api)}`
+          : api;
+        const pkg = await fetchPackage(importUrl);
+        sourceStore.add(pkg);
+        imported.push(toInstalledSummary(sourceStore.get(String(pkg.manifest.id))!));
+      } catch (err) {
+        failed.push({ name, api: String(raw.api || ""), error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (args.activateFirst !== false && imported.length) {
+      sourceStore.setActiveId(String((imported[0] as any).id));
+    }
+    return { imported, failed, activeSourceId: sourceStore.getActiveId() };
+  },
+
+  /** 订阅探测：异步 fetch 每个站点，返回可用性（用于 SubscriptionPicker 列表） */
+  async source_probe_subscription(args) {
+    const items = Array.isArray(args.items) ? args.items : [];
+    const out: unknown[] = [];
+    for (const raw of items as Array<Record<string, any>>) {
+      const id = String(raw.id || raw.name || "");
+      const started = Date.now();
+      let ok = false;
+      let playable = false;
+      let reason: string | null = null;
+      try {
+        const api = String(raw.api || "");
+        const res = await fetch("/hg/source/fetch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ url: api, method: "GET", timeoutMs: 8000, origins: [] }),
+        });
+        const data = await res.json() as { ok?: boolean; status?: number };
+        ok = Boolean(data.ok);
+        playable = ok;
+        if (!ok) reason = `HTTP ${data.status ?? res.status}`;
+      } catch (err) {
+        reason = err instanceof Error ? err.message : String(err);
+      }
+      out.push({ id, ok, ms: Date.now() - started, playable, reason });
+    }
+    return out;
   },
 
   async source_activate(args) {

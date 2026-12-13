@@ -34,6 +34,7 @@
     "dompurify": "3.4.17",
     "hls.js": "1.6.19",
     "jsqr": "^1.4.0",
+    "quickjs-emscripten": "^0.32.0",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "tailwind-merge": "3.4.0"
