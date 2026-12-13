@@ -51,6 +51,34 @@ function snapshot() {
 }
 
 /** 从源广场 URL 拉取并校验源包 */
+/** 首次启动默认订阅的源：红果短剧。只在没有任何已装源时导入一次。 */
+const DEFAULT_SOURCE_URL = "https://hub.zxsos.codes/s/com.hghubx.hongguo-redfruit.json";
+const DEFAULT_DONE_KEY = "hghub_h5_default_source_v1";
+let defaultTask: Promise<void> | null = null;
+let lastDefaultFailAt = 0;
+
+/** 无源时自动导入并激活默认源；失败冷却 60 秒，避免 source_state 频繁调用反复拉包 */
+async function ensureDefaultSource(): Promise<void> {
+  if (sourceStore.list().length > 0) return;
+  try { if (localStorage.getItem(DEFAULT_DONE_KEY) === "done") return; } catch { /* 隐私模式忽略 */ }
+  if (Date.now() - lastDefaultFailAt < 60_000) return;
+  if (defaultTask) return defaultTask;
+  defaultTask = (async () => {
+    try {
+      const pkg = await fetchPackage(DEFAULT_SOURCE_URL);
+      sourceStore.add(pkg);
+      sourceStore.setActiveId(String(pkg.manifest.id));
+      try { localStorage.setItem(DEFAULT_DONE_KEY, "done"); } catch { /* 隐私模式忽略 */ }
+    } catch (error) {
+      lastDefaultFailAt = Date.now();
+      console.warn("[H5] 默认视频源订阅失败：", error);
+    } finally {
+      defaultTask = null;
+    }
+  })();
+  return defaultTask;
+}
+
 export async function fetchPackage(url: string): Promise<H5SourcePackage> {
   const parsed = parseSourceImportUrl(url);
   if (!parsed) throw new Error("不是合法的源广场导入地址（支持 hghubx://import?url=... 或 hub.zxsos.codes/s/*.json）");
@@ -65,6 +93,7 @@ export async function fetchPackage(url: string): Promise<H5SourcePackage> {
 
 export const sourceCommands: Record<string, (args: Record<string, any>) => Promise<unknown>> = {
   async source_state() {
+    await ensureDefaultSource();
     return snapshot();
   },
 

@@ -84,6 +84,14 @@ const BOOTSTRAP = String.raw`
     }
     return h.map(function(x){ return x.toString(16).padStart(8,"0"); }).join("");
   }
+  // 同步随机数：部分源用 host.crypto.randomBytes(n).b64url 生成设备指纹，同样不能走异步 postMessage
+  function randomBytes(n) {
+    var arr = new Uint8Array(n || 16);
+    window.crypto.getRandomValues(arr);
+    var bin = "";
+    for (var i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+    return { b64url: btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") };
+  }
   // host primitive：网络/存储经主线程代理；crypto 同步内联（插件同步取返回值）
   var host = {
     info: INFO,
@@ -95,6 +103,7 @@ const BOOTSTRAP = String.raw`
       sha256Hex: sha256Hex,
       md5Hex: sha256Hex,   // 少见，退回稳定哈希避免崩溃
       sha1Hex: sha256Hex,
+      randomBytes: randomBytes,
     },
     storage: {
       // 插件同步读取缓存（JSON.parse(host.storage.get(k) || "{}")），必须在 iframe 内同步命中；
